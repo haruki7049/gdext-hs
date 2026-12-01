@@ -9,9 +9,56 @@ import Control.Monad (forM, forM_, when)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Game.Font (Cell (..))
 import qualified Game.Font as Font
-import Godot.Class
+import Godot.Class (ClassSpec (..), Virtual (Virtual), peekDouble)
 import Godot.Core
+  ( Color (..),
+    Context,
+    Object,
+    Rect2 (Rect2),
+    Vector2 (..),
+    printLine,
+  )
 import Godot.Engine
+  ( addChild,
+    centerText,
+    colorFromHsv,
+    createParallelTween,
+    drawArc,
+    drawCircle,
+    drawLine,
+    drawRect,
+    fposmod,
+    getChildCount,
+    getDisplayServerName,
+    getFramesPerSecond,
+    getOsName,
+    getProcessorCount,
+    getViewportRect,
+    lerpf,
+    newObject,
+    queueRedraw,
+    randfRange,
+    randomize,
+    releaseTween,
+    setAntialiased,
+    setControlRect,
+    setControlScale,
+    setDefaultClearColor,
+    setFontColor,
+    setFontSize,
+    setModulate,
+    setNodeName,
+    setPivotOffset,
+    setPolygon,
+    setPolygonColor,
+    setPosition,
+    setRotation,
+    setScale,
+    setText,
+    setWindowTitle,
+    sine,
+    tweenPosition,
+  )
 
 -- | State of one @HelloEcho@ node.
 data Hello = Hello

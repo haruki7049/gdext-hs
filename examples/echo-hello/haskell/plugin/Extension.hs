@@ -5,9 +5,9 @@
 module Extension () where
 
 import Game (helloEcho)
-import Godot.Class
-import Godot.Core
-import Godot.Extension
+import Godot.Class (registerClass)
+import Godot.Core (printLine)
+import Godot.Extension (Setup, exportExtension)
 
 setup :: Setup
 setup ctx version = do
