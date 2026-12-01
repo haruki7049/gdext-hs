@@ -4,14 +4,7 @@ version:       0.1.0.0
 license:       MIT
 author:        haruki7049
 maintainer:    tontonkirikiri@gmail.com
-build-type:    Hooks
-
-custom-setup
-  setup-depends:
-    , base         >=4.18 && <5
-    , Cabal        >=3.18 && <3.19
-    , Cabal-hooks  >=3.18 && <3.19
-    , directory
+build-type:    Simple
 
 common warnings
   ghc-options: -Wall

@@ -53,7 +53,6 @@ Ship every file in `dist-game/` together, and start the game with
 | `haskell/src/Game.hs` | The `HelloEcho` node |
 | `haskell/src/Game/Font.hs` | Bitmap letters of HELLO |
 | `haskell/plugin/Extension.hs` | Entry point: the classes to register |
-| `haskell/SetupHooks.hs` | Lets Godot load the library from the build tree |
 | `../../packages/gdext/` | Bindings, loading of the extension, header generation |
 | `godot/` | Godot project |
 | `packaging/` | Container image and script behind `just dist` |
