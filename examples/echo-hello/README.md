@@ -1,8 +1,16 @@
 # echo-hello
 
-A minimal GDExtension written in Haskell. Godot loads the shared library, and the
-initialization and de-initialization callbacks print a log line for each level.
-It registers no classes and does not use the `gdext` package yet.
+A GDExtension written in Haskell that says hello, and lets it echo. It registers
+the `HelloEcho` node, which is the main scene of the project:
+
+- a label greets you, and another one shows facts about the running engine
+- polygons fly in from random places and assemble the word HELLO
+- a wave of color, size and tilt runs through the word
+- rings and faded copies of the word spread behind it, like echoes
+- an echo message is printed every 1.5 seconds
+
+The bindings to the engine are written by hand, and cover only what the example
+calls. It does not use the `gdext` package yet.
 
 ## Development
 
@@ -11,7 +19,7 @@ root, then run the following in this directory.
 
 ```sh
 # Required once after a fresh checkout
-godot --headless --path ./godot --import
+just import
 
 # Build the library and run the project
 just run
@@ -40,10 +48,21 @@ Ship every file in `dist-game/` together, and start the game with
 ## Layout
 
 | Path | Description |
-| ------------------------- | ---------------------------------------------------- |
-| `haskell/src/Game.hs` | Logic called from the callbacks |
-| `haskell/ffi/flib/` | Haskell side of the FFI bridge |
-| `haskell/ffi/cbits/` | C entry point, and start-up of the Haskell runtime |
+| --- | --- |
+| `haskell/src/Game.hs` | The `HelloEcho` node |
+| `haskell/src/Game/Font.hs` | Bitmap letters of HELLO |
+| `haskell/src/Godot/Interface.hs` | GDExtension interface functions |
+| `haskell/src/Godot/Core.hs` | Built-in value types and the ways of calling in |
+| `haskell/src/Godot/Engine.hs` | Engine classes, singletons and utility functions |
+| `haskell/src/Godot/Class.hs` | Registration of extension classes |
+| `haskell/ffi/flib/` | Entry point of the extension |
+| `haskell/ffi/cbits/` | C entry point, C structs and start-up of the runtime |
 | `haskell/SetupHooks.hs` | Generates the GDExtension header from Godot |
 | `godot/` | Godot project |
 | `packaging/` | Container image and script behind `just dist` |
+
+## Extending the bindings
+
+Method hashes, argument types and enum values come from `extension_api.json`,
+which the build writes next to the generated header under `dist-newstyle`. The
+memory layouts assume a 64-bit Godot with single-precision vectors.

@@ -8,6 +8,14 @@ build:
 run: build
 	godot --path ./godot
 
+# Import the project, which is required once after a fresh checkout.
+# Without the extension list, Godot crashes on the first import of a project
+# whose extension registers a class (godotengine/godot#111645).
+import: build
+    mkdir -p ./godot/.godot
+    echo 'res://echo-hello.gdextension' > ./godot/.godot/extension_list.cfg
+    godot --headless --path ./godot --import
+
 # Build a distributable Linux x86_64 game into ./dist-game
 dist:
     podman build -t echo-hello-dist ./packaging

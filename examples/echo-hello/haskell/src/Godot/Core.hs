@@ -1,0 +1,349 @@
+{-# LANGUAGE RankNTypes #-}
+
+-- | Shared state, built-in value types and the three ways of calling into the
+-- engine: class methods, built-in type methods and utility functions.
+--
+-- The memory layouts assume a 64-bit build of Godot with single-precision
+-- vectors (@float_64@ in @extension_api.json@).
+module Godot.Core
+  ( -- * Context
+    Context (..),
+    newContext,
+    freeContext,
+    stringName,
+
+    -- * Values
+    Object (..),
+    Vector2 (..),
+    Color (..),
+    Rect2 (..),
+
+    -- * Arguments
+    Arg,
+    argInt,
+    argFloat,
+    argBool,
+    argVector2,
+    argColor,
+    argRect2,
+    argObject,
+    argString,
+    argStringName,
+    argNodePath,
+    argVariantVector2,
+    argPackedVector2Array,
+
+    -- * Calls
+    callMethod,
+    callMethodReturning,
+    callMethodString,
+    callMethodObject,
+    callStaticBuiltin,
+    callUtility,
+    callUtilityReturning,
+    printLine,
+  )
+where
+
+import Control.Exception (bracket_)
+import Control.Monad (forM_)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.Int (Int64)
+import qualified Data.Map.Strict as Map
+import Data.Word (Word8)
+import Foreign.C.String (castCharToCChar)
+import Foreign.C.Types (CDouble (..), CInt)
+import Foreign.Marshal.Alloc (alloca, allocaBytes, free, mallocBytes)
+import Foreign.Marshal.Array (withArray0, withArrayLen)
+import Foreign.Marshal.Utils (fillBytes, fromBool, with)
+import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
+import Foreign.Storable (Storable (..))
+import qualified GHC.Foreign as GHC
+import GHC.IO.Encoding (utf8)
+import Godot.Interface
+
+data Context = Context
+  { interface :: Interface,
+    -- | @p_library@ of the entry point, which identifies this extension.
+    library :: Ptr (),
+    -- | Every @StringName@ created so far. They live as long as the context.
+    names :: IORef (Map.Map String (Ptr ())),
+    methodBinds :: IORef (Map.Map (String, String) (Ptr ()))
+  }
+
+newContext :: Interface -> Ptr () -> IO Context
+newContext api libraryPtr = Context api libraryPtr <$> newIORef Map.empty <*> newIORef Map.empty
+
+freeContext :: Context -> IO ()
+freeContext ctx = do
+  cached <- readIORef (names ctx)
+  forM_ (Map.elems cached) $ \name -> do
+    destroy ctx typeStringName name
+    free name
+
+-- | Returns a pointer to the cached @StringName@ with the given ASCII content.
+stringName :: Context -> String -> IO (Ptr ())
+stringName ctx text = do
+  cached <- Map.lookup text <$> readIORef (names ctx)
+  case cached of
+    Just name -> pure name
+    Nothing -> do
+      name <- mallocBytes pointerSizedBuiltin
+      withArray0 0 (map castCharToCChar text) $ \chars ->
+        stringNameNewWithLatin1Chars (interface ctx) name chars 0
+      atomicModifyIORef' (names ctx) $ \m -> (Map.insert text name m, name)
+
+-- Values ----------------------------------------------------------------------
+
+newtype Object = Object (Ptr ())
+
+data Vector2 = Vector2 Float Float
+
+data Color = Color Float Float Float Float
+
+-- | Position and size.
+data Rect2 = Rect2 Vector2 Vector2
+
+instance Storable Vector2 where
+  sizeOf _ = 8
+  alignment _ = 4
+  peek p = Vector2 <$> peekByteOff p 0 <*> peekByteOff p 4
+  poke p (Vector2 x y) = pokeByteOff p 0 x >> pokeByteOff p 4 y
+
+instance Storable Color where
+  sizeOf _ = 16
+  alignment _ = 4
+  peek p = Color <$> peekByteOff p 0 <*> peekByteOff p 4 <*> peekByteOff p 8 <*> peekByteOff p 12
+  poke p (Color r g b a) = do
+    pokeByteOff p 0 r
+    pokeByteOff p 4 g
+    pokeByteOff p 8 b
+    pokeByteOff p 12 a
+
+instance Storable Rect2 where
+  sizeOf _ = 16
+  alignment _ = 4
+  peek p = Rect2 <$> peek (castPtr p) <*> peek (p `plusPtr` 8)
+  poke p (Rect2 position size) = poke (castPtr p) position >> poke (p `plusPtr` 8) size
+
+-- Variant types (GDExtensionVariantType) and their sizes ----------------------
+
+typeString, typeVector2, typeStringName, typeNodePath, typePackedVector2Array :: CInt
+typeString = 4
+typeVector2 = 5
+typeStringName = 21
+typeNodePath = 22
+typePackedVector2Array = 35
+
+-- | Size of @String@, @StringName@ and @NodePath@.
+pointerSizedBuiltin :: Int
+pointerSizedBuiltin = 8
+
+variantSize, packedArraySize :: Int
+variantSize = 24
+packedArraySize = 16
+
+destroy :: Context -> CInt -> Ptr () -> IO ()
+destroy ctx variantType value = do
+  destructor <- variantGetPtrDestructor (interface ctx) variantType
+  callDestructor destructor value
+
+construct :: Context -> CInt -> Int -> Ptr () -> [Ptr ()] -> IO ()
+construct ctx variantType index destination arguments = do
+  constructor <- variantGetPtrConstructor (interface ctx) variantType (fromIntegral index)
+  withArrayLen arguments $ \_ array -> callConstructor constructor destination array
+
+withString :: Context -> String -> (Ptr () -> IO r) -> IO r
+withString ctx text action =
+  allocaBytes pointerSizedBuiltin $ \string ->
+    bracket_
+      (GHC.withCString utf8 text (stringNewWithUtf8Chars (interface ctx) string))
+      (destroy ctx typeString string)
+      (action string)
+
+peekString :: Context -> Ptr () -> IO String
+peekString ctx string = do
+  bytes <- stringToUtf8Chars (interface ctx) string nullPtr 0
+  allocaBytes (fromIntegral bytes) $ \buffer -> do
+    _ <- stringToUtf8Chars (interface ctx) string buffer bytes
+    GHC.peekCStringLen utf8 (buffer, fromIntegral bytes)
+
+withVariant :: Context -> CInt -> Ptr () -> (Ptr () -> IO r) -> IO r
+withVariant ctx variantType value action =
+  allocaBytes variantSize $ \variant -> do
+    fromType <- getVariantFromTypeConstructor (interface ctx) variantType
+    bracket_
+      (callVariantFromType fromType variant value)
+      (variantDestroy (interface ctx) variant)
+      (action variant)
+
+-- Arguments -------------------------------------------------------------------
+
+-- | A value that lives in memory for the duration of a call.
+newtype Arg = Arg (forall r. (Ptr () -> IO r) -> IO r)
+
+argStorable :: (Storable a) => a -> Arg
+argStorable value = Arg $ \action -> with value (action . castPtr)
+
+argInt :: Int -> Arg
+argInt value = argStorable (fromIntegral value :: Int64)
+
+argFloat :: Double -> Arg
+argFloat value = argStorable (CDouble value)
+
+argBool :: Bool -> Arg
+argBool value = argStorable (fromBool value :: Word8)
+
+argVector2 :: Vector2 -> Arg
+argVector2 = argStorable
+
+argColor :: Color -> Arg
+argColor = argStorable
+
+argRect2 :: Rect2 -> Arg
+argRect2 = argStorable
+
+argObject :: Object -> Arg
+argObject (Object pointer) = argStorable pointer
+
+argString :: Context -> String -> Arg
+argString ctx text = Arg (withString ctx text)
+
+argStringName :: Context -> String -> Arg
+argStringName ctx text = Arg (\action -> stringName ctx text >>= action)
+
+argNodePath :: Context -> String -> Arg
+argNodePath ctx text = Arg $ \action ->
+  withString ctx text $ \string ->
+    allocaBytes pointerSizedBuiltin $ \path ->
+      bracket_
+        -- Constructor 2 is NodePath(String).
+        (construct ctx typeNodePath 2 path [string])
+        (destroy ctx typeNodePath path)
+        (action path)
+
+argVariantVector2 :: Context -> Vector2 -> Arg
+argVariantVector2 ctx value = Arg $ \action ->
+  with value $ \pointer -> withVariant ctx typeVector2 (castPtr pointer) action
+
+argVariantString :: Context -> String -> Arg
+argVariantString ctx text = Arg $ \action ->
+  withString ctx text $ \string -> withVariant ctx typeString string action
+
+argPackedVector2Array :: Context -> [Vector2] -> Arg
+argPackedVector2Array ctx points = Arg $ \action ->
+  allocaBytes packedArraySize $ \array ->
+    bracket_
+      (construct ctx typePackedVector2Array 0 array [])
+      (destroy ctx typePackedVector2Array array)
+      $ do
+        alloca $ \result ->
+          callBuiltin
+            ctx
+            typePackedVector2Array
+            "resize"
+            848867239
+            array
+            [argInt (length points)]
+            (castPtr (result :: Ptr Int64))
+        forM_ (zip [0 ..] points) $ \(index, point) -> do
+          element <- packedVector2ArrayOperatorIndex (interface ctx) array index
+          poke (castPtr element) point
+        action array
+
+withArgs :: [Arg] -> (Ptr (Ptr ()) -> CInt -> IO r) -> IO r
+withArgs arguments action = go arguments []
+  where
+    go [] pointers =
+      withArrayLen (reverse pointers) $ \count array -> action array (fromIntegral count)
+    go (Arg withPointer : rest) pointers =
+      withPointer $ \pointer -> go rest (pointer : pointers)
+
+-- Calls -----------------------------------------------------------------------
+
+methodBind :: Context -> String -> String -> Int64 -> IO (Ptr ())
+methodBind ctx className method hash = do
+  cached <- Map.lookup (className, method) <$> readIORef (methodBinds ctx)
+  case cached of
+    Just bind -> pure bind
+    Nothing -> do
+      classPtr <- stringName ctx className
+      methodPtr <- stringName ctx method
+      bind <- classdbGetMethodBind (interface ctx) classPtr methodPtr hash
+      if bind == nullPtr
+        then ioError (userError ("Method not found: " ++ className ++ "." ++ method))
+        else atomicModifyIORef' (methodBinds ctx) $ \m ->
+          (Map.insert (className, method) bind m, bind)
+
+ptrcall :: Context -> String -> String -> Int64 -> Object -> [Arg] -> Ptr () -> IO ()
+ptrcall ctx className method hash (Object object) arguments result = do
+  bind <- methodBind ctx className method hash
+  withArgs arguments $ \array _ ->
+    objectMethodBindPtrcall (interface ctx) bind object array result
+
+-- | Calls a class method that returns nothing. The class name, method name and
+-- hash come from @extension_api.json@.
+callMethod :: Context -> String -> String -> Int64 -> Object -> [Arg] -> IO ()
+callMethod ctx className method hash object arguments =
+  ptrcall ctx className method hash object arguments nullPtr
+
+-- | Calls a class method that returns a plain value.
+callMethodReturning ::
+  (Storable r) => Context -> String -> String -> Int64 -> Object -> [Arg] -> IO r
+callMethodReturning ctx className method hash object arguments =
+  alloca $ \result -> do
+    ptrcall ctx className method hash object arguments (castPtr result)
+    peek result
+
+callMethodString :: Context -> String -> String -> Int64 -> Object -> [Arg] -> IO String
+callMethodString ctx className method hash object arguments =
+  allocaBytes pointerSizedBuiltin $ \result -> do
+    -- An all-zero String is a valid empty one, ready to be assigned to.
+    fillBytes result 0 pointerSizedBuiltin
+    bracket_ (pure ()) (destroy ctx typeString result) $ do
+      ptrcall ctx className method hash object arguments result
+      peekString ctx result
+
+-- | Calls a class method that returns an object. For a @RefCounted@ result the
+-- caller receives a reference, which it has to release.
+callMethodObject :: Context -> String -> String -> Int64 -> Object -> [Arg] -> IO Object
+callMethodObject ctx className method hash object arguments =
+  alloca $ \result -> do
+    poke result nullPtr
+    ptrcall ctx className method hash object arguments (castPtr result)
+    Object <$> peek result
+
+callBuiltin ::
+  Context -> CInt -> String -> Int64 -> Ptr () -> [Arg] -> Ptr () -> IO ()
+callBuiltin ctx variantType method hash base arguments result = do
+  methodPtr <- stringName ctx method
+  function <- variantGetPtrBuiltinMethod (interface ctx) variantType methodPtr hash
+  withArgs arguments $ \array count ->
+    callBuiltinMethod function base array result count
+
+-- | Calls a static method of a built-in type, given its variant type number.
+callStaticBuiltin :: (Storable r) => Context -> CInt -> String -> Int64 -> [Arg] -> IO r
+callStaticBuiltin ctx variantType method hash arguments =
+  alloca $ \result -> do
+    callBuiltin ctx variantType method hash nullPtr arguments (castPtr result)
+    peek result
+
+utility :: Context -> String -> Int64 -> [Arg] -> Ptr () -> IO ()
+utility ctx name hash arguments result = do
+  namePtr <- stringName ctx name
+  function <- variantGetPtrUtilityFunction (interface ctx) namePtr hash
+  withArgs arguments $ \array count -> callUtilityFunction function result array count
+
+-- | Calls a utility function that returns nothing.
+callUtility :: Context -> String -> Int64 -> [Arg] -> IO ()
+callUtility ctx name hash arguments = utility ctx name hash arguments nullPtr
+
+callUtilityReturning :: (Storable r) => Context -> String -> Int64 -> [Arg] -> IO r
+callUtilityReturning ctx name hash arguments =
+  alloca $ \result -> do
+    utility ctx name hash arguments (castPtr result)
+    peek result
+
+-- | Godot's @print@, which also reaches the output panel of the editor.
+printLine :: Context -> String -> IO ()
+printLine ctx text = callUtility ctx "print" 2648703342 [argVariantString ctx text]

@@ -21,9 +21,7 @@ foreign-library gdext-hs
   hs-source-dirs:   src
   build-depends:    base
   default-language: Haskell2010
-
-  other-modules:
-    Godot
+  other-modules:    Godot
 
 test-suite tests
   import:           warnings

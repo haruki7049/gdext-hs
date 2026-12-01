@@ -1,101 +1,74 @@
-{-# LANGUAGE EmptyDataDecls #-}
 {-# LANGUAGE ForeignFunctionInterface #-}
 
+-- | Entry point of the extension, called by the C stub (@flib.c@).
 module FLib (haskellGDExtensionInit) where
 
--- Used to write values to the struct
+import Control.Monad (join, when)
+import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.Word (Word8)
+import Foreign.C.String (CString, peekCString)
 import Foreign.C.Types (CInt (..))
-import Foreign.Ptr (FunPtr, Ptr, nullPtr)
-import Foreign.Storable (pokeByteOff)
-import qualified Game as G
+import Foreign.Ptr (FunPtr, Ptr, castFunPtr)
+import Game (helloEcho)
+import Godot.Class
+import Godot.Core
+import Godot.Interface
 
--- 1. Define Haskell types for the callback functions
--- Matches GDExtensionInitializeCallback signature in gdextension_interface.h
--- void (*)(void *p_userdata, GDExtensionInitializationLevel p_level);
-type GDExtensionInitializeCallback = Ptr () -> CInt -> IO ()
+-- | @GDExtensionInitializeCallback@ and @GDExtensionDeinitializeCallback@
+type LevelCallback = Ptr () -> CInt -> IO ()
 
-type GDExtensionDeinitializeCallback = Ptr () -> CInt -> IO ()
-
--- 2. Implement the callback functions in Haskell (to be called by Godot)
-initializeCallback :: Ptr () -> CInt -> IO ()
-initializeCallback _userdata level = do
-  putStrLn $ "[HASKELL] Initialize callback called for level: " ++ show level
-  G.initialize (fromIntegral level)
-
-deinitializeCallback :: Ptr () -> CInt -> IO ()
-deinitializeCallback _userdata level = do
-  putStrLn $ "[HASKELL] De-initialize callback called for level: " ++ show level
-  G.deinitialize (fromIntegral level)
-
--- 3. 'foreign export' the Haskell functions to make them callable from C
-foreign export ccall initializeCallback :: GDExtensionInitializeCallback
-
-foreign export ccall deinitializeCallback :: GDExtensionDeinitializeCallback
-
--- 4. Wrappers to get the function pointer (FunPtr) of the exported functions
-foreign import ccall "wrapper"
-  mkInitCallback :: GDExtensionInitializeCallback -> IO (FunPtr GDExtensionInitializeCallback)
+-- | @GDEXTENSION_INITIALIZATION_SCENE@, where node classes become available
+sceneLevel :: CInt
+sceneLevel = 2
 
 foreign import ccall "wrapper"
-  mkDeinitCallback :: GDExtensionDeinitializeCallback -> IO (FunPtr GDExtensionDeinitializeCallback)
+  wrapLevelCallback :: LevelCallback -> IO (FunPtr LevelCallback)
 
--- (Existing type definitions)
-data GDExtensionInterfaceGetProcAddress_
+-- Helpers in flib.c, which fill the C structs of the generated header.
 
-data GDExtensionClassLibraryPtr_
+foreign import ccall unsafe "hs_gd_fill_initialization"
+  fillInitialization :: Ptr () -> CInt -> FunPtr LevelCallback -> FunPtr LevelCallback -> IO ()
 
-data GDExtensionInitialization_ -- Type for Ptr GDExtensionInitialization_
+foreign import ccall unsafe "hs_gd_version_string"
+  versionString :: FunPtr () -> IO CString
 
-type GDExtensionInterfaceGetProcAddress = Ptr GDExtensionInterfaceGetProcAddress_
+foreign import ccall safe "hs_gd_register_class"
+  registerClassInC ::
+    FunPtr () ->
+    Ptr () ->
+    Ptr () ->
+    Ptr () ->
+    FunPtr CreateInstance ->
+    FunPtr FreeInstance ->
+    FunPtr GetVirtual ->
+    IO ()
 
-type GDExtensionClassLibraryPtr = Ptr GDExtensionClassLibraryPtr_
+haskellGDExtensionInit :: GetProcAddress -> Ptr () -> Ptr () -> IO Word8
+haskellGDExtensionInit getProcAddress libraryPtr initialization =
+  guarded "initialization" 0 $ do
+    api <- loadInterface getProcAddress
+    version <- versionString (getGodotVersion2 api) >>= peekCString
+    -- Undoes what the initialization at the scene level has done.
+    cleanup <- newIORef (pure ())
 
-type GDExtensionInitialization = Ptr GDExtensionInitialization_ -- Equivalent to C's GDExtensionInitialization*
+    initialize <- wrapLevelCallback $ \_userdata level ->
+      when (level == sceneLevel) $
+        guarded "initialize" () $ do
+          ctx <- newContext api libraryPtr
+          let registrar = registerClassInC (castFunPtr (classdbRegisterExtensionClass5 api))
+          unregister <- registerClass ctx registrar (helloEcho ctx version)
+          writeIORef cleanup (unregister >> freeContext ctx)
+          printLine ctx "[HASKELL] Registered the HelloEcho class."
 
--- 5. Modify the main initialization function
-haskellGDExtensionInit ::
-  GDExtensionInterfaceGetProcAddress ->
-  GDExtensionClassLibraryPtr ->
-  GDExtensionInitialization ->
-  IO ()
-haskellGDExtensionInit _p_get_proc_address _p_library r_initialization = do
-  putStrLn "[HASKELL] 'haskellGDExtensionInit' CALLED! FFI bridge is working."
+    deinitialize <- wrapLevelCallback $ \_userdata level ->
+      when (level == sceneLevel) $
+        guarded "deinitialize" () $ do
+          join (readIORef cleanup)
+          writeIORef cleanup (pure ())
 
-  -- Get the function pointers (FunPtr) to the Haskell callbacks
-  initFunPtr <- mkInitCallback initializeCallback
-  deinitFunPtr <- mkDeinitCallback deinitializeCallback
-
-  -- Write values into the memory pointed to by 'r_initialization' (passed from C),
-  -- following the layout of the GDExtensionInitialization struct.
-
-  -- NOTE: Offsets are hardcoded assuming a 64-bit Linux environment.
-  -- Layout: CInt (4 bytes), 4 bytes padding, Ptr (8 bytes), FunPtr (8 bytes), FunPtr (8 bytes)
-  -- A proper Storable instance should be defined ideally, but using pokeByteOff for this minimal example.
-
-  let offset_level = 0
-  let offset_userdata = 8
-  let offset_init = 16
-  let offset_deinit = 24
-
-  -- Field 1: minimum_initialization_level = GDEXTENSION_INITIALIZATION_CORE (0)
-  pokeByteOff r_initialization offset_level (0 :: CInt)
-
-  -- Field 2: userdata = NULL
-  pokeByteOff r_initialization offset_userdata nullPtr
-
-  -- Field 3: initialize = &initializeCallback
-  pokeByteOff r_initialization offset_init initFunPtr
-
-  -- Field 4: deinitialize = &deinitializeCallback
-  pokeByteOff r_initialization offset_deinit deinitFunPtr
-
-  putStrLn "[HASKELL] GDExtensionInitialization struct has been filled."
-  return ()
+    fillInitialization initialization sceneLevel initialize deinitialize
+    pure 1
 
 -- 'foreign export' for the C stub (flib.c) to call
 foreign export ccall
-  haskellGDExtensionInit ::
-    GDExtensionInterfaceGetProcAddress ->
-    GDExtensionClassLibraryPtr ->
-    GDExtensionInitialization ->
-    IO ()
+  haskellGDExtensionInit :: GetProcAddress -> Ptr () -> Ptr () -> IO Word8

@@ -33,5 +33,9 @@ for f in "$bin"/*.so*; do patchelf --set-rpath '$ORIGIN' "$f"; done
 } >>"$project/godot/echo-hello.gdextension"
 
 cd "$project/godot"
+# Without the extension list, Godot crashes on the first import of a project
+# whose extension registers a class (godotengine/godot#111645)
+mkdir .godot
+echo 'res://echo-hello.gdextension' >.godot/extension_list.cfg
 godot --headless --path . --import
 godot --headless --path . --export-release Linux /out/echo-hello.x86_64
