@@ -1,8 +1,8 @@
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
--- | Shared state, built-in value types and the three ways of calling into the
--- engine: class methods, built-in type methods and utility functions.
+-- | Shared state and the basis of the generated bindings: creating objects,
+-- converting values and calling into the engine.
 --
 -- The memory layouts assume a 64-bit build of Godot with single-precision
 -- vectors (@float_64@ in @extension_api.json@).
@@ -26,29 +26,16 @@ module Godot.Core
     -- * Arguments
     Arg (..),
     argInt,
-    argFloat,
     argBool,
-    argVector2,
-    argColor,
-    argRect2,
     argObject,
     argOpaque,
     argString,
     argStringName,
     argNodePath,
-    argVariantVector2,
-    argPackedVector2Array,
 
     -- * Calls
     callMethod,
     callMethodReturning,
-    callMethodString,
-    callMethodObject,
-    callMethodRef,
-    callStaticBuiltin,
-    callUtility,
-    callUtilityReturning,
-    printLine,
 
     -- * Support for "Godot.Variant"
     variantTypeOf,
@@ -90,10 +77,10 @@ import qualified Data.Map.Strict as Map
 import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
 import Foreign.C.String (castCharToCChar)
-import Foreign.C.Types (CDouble (..), CInt)
+import Foreign.C.Types (CInt)
 import Foreign.Marshal.Alloc (alloca, allocaBytes, free, mallocBytes)
 import Foreign.Marshal.Array (withArray0, withArrayLen)
-import Foreign.Marshal.Utils (fillBytes, fromBool, toBool, with)
+import Foreign.Marshal.Utils (fromBool, toBool, with)
 import Foreign.Ptr (Ptr, castPtr, nullFunPtr, nullPtr)
 import Foreign.Storable (Storable (..))
 import qualified GHC.Foreign as GHC
@@ -208,21 +195,18 @@ adoptReference ctx pointer
 
 -- Variant types (GDExtensionVariantType) and their sizes ----------------------
 
-typeString, typeVector2, typeStringName, typeNodePath, typeObject, typePackedVector2Array :: CInt
+typeString, typeStringName, typeNodePath, typeObject :: CInt
 typeString = 4
-typeVector2 = 5
 typeStringName = 21
 typeNodePath = 22
 typeObject = 24
-typePackedVector2Array = 35
 
 -- | Size of @String@, @StringName@ and @NodePath@.
 pointerSizedBuiltin :: Int
 pointerSizedBuiltin = 8
 
-variantSize, packedArraySize :: Int
+variantSize :: Int
 variantSize = 24
-packedArraySize = 16
 
 destroy :: Context -> CInt -> Ptr () -> IO ()
 destroy ctx variantType value = do
@@ -406,20 +390,8 @@ argStorable value = Arg $ \action -> with value (action . castPtr)
 argInt :: Int -> Arg
 argInt value = argStorable (fromIntegral value :: Int64)
 
-argFloat :: Double -> Arg
-argFloat value = argStorable (CDouble value)
-
 argBool :: Bool -> Arg
 argBool value = argStorable (fromBool value :: Word8)
-
-argVector2 :: Vector2 -> Arg
-argVector2 = argStorable
-
-argColor :: Color -> Arg
-argColor = argStorable
-
-argRect2 :: Rect2 -> Arg
-argRect2 = argStorable
 
 argObject :: Object -> Arg
 argObject object@(Object pointer _) = Arg $ \action ->
@@ -445,35 +417,6 @@ withArg (Arg withPointer) = withPointer
 
 argNodePath :: Context -> String -> Arg
 argNodePath ctx text = Arg (withFromString ctx typeNodePath text)
-
-argVariantVector2 :: Context -> Vector2 -> Arg
-argVariantVector2 ctx value = Arg $ \action ->
-  with value $ \pointer -> withTypedVariant ctx typeVector2 (castPtr pointer) action
-
-argVariantString :: Context -> String -> Arg
-argVariantString ctx text = Arg $ \action ->
-  withString ctx text $ \string -> withTypedVariant ctx typeString string action
-
-argPackedVector2Array :: Context -> [Vector2] -> Arg
-argPackedVector2Array ctx points = Arg $ \action ->
-  allocaBytes packedArraySize $ \array ->
-    bracket_
-      (construct ctx typePackedVector2Array 0 array [])
-      (destroy ctx typePackedVector2Array array)
-      $ do
-        alloca $ \result ->
-          callBuiltin
-            ctx
-            typePackedVector2Array
-            "resize"
-            848867239
-            array
-            [argInt (length points)]
-            (castPtr (result :: Ptr Int64))
-        forM_ (zip [0 ..] points) $ \(index, point) -> do
-          element <- packedVector2ArrayOperatorIndex (interface ctx) array index
-          poke (castPtr element) point
-        action array
 
 withArgs :: [Arg] -> (Ptr (Ptr ()) -> CInt -> IO r) -> IO r
 withArgs arguments action = go arguments []
@@ -520,34 +463,6 @@ callMethodReturning ctx className method hash object arguments =
     ptrcall ctx className method hash object arguments (castPtr result)
     peek result
 
-callMethodString :: Context -> String -> String -> Int64 -> Object -> [Arg] -> IO String
-callMethodString ctx className method hash object arguments =
-  allocaBytes pointerSizedBuiltin $ \result -> do
-    -- An all-zero String is a valid empty one, ready to be assigned to.
-    fillBytes result 0 pointerSizedBuiltin
-    bracket_ (pure ()) (destroy ctx typeString result) $ do
-      ptrcall ctx className method hash object arguments result
-      peekString ctx result
-
--- | Calls a class method that returns an object which is not @RefCounted@.
-callMethodObject :: Context -> String -> String -> Int64 -> Object -> [Arg] -> IO Object
-callMethodObject ctx className method hash object arguments =
-  borrowedObject <$> callMethodPointer ctx className method hash object arguments
-
--- | Calls a class method that returns a @RefCounted@ object. The reference which
--- comes with it is given back once the result is no longer used.
-callMethodRef :: Context -> String -> String -> Int64 -> Object -> [Arg] -> IO Object
-callMethodRef ctx className method hash object arguments =
-  callMethodPointer ctx className method hash object arguments >>= adoptReference ctx
-
-callMethodPointer ::
-  Context -> String -> String -> Int64 -> Object -> [Arg] -> IO (Ptr ())
-callMethodPointer ctx className method hash object arguments =
-  alloca $ \result -> do
-    poke result nullPtr
-    ptrcall ctx className method hash object arguments (castPtr result)
-    peek result
-
 callBuiltin ::
   Context -> CInt -> String -> Int64 -> Ptr () -> [Arg] -> Ptr () -> IO ()
 callBuiltin ctx variantType method hash base arguments result = do
@@ -558,13 +473,6 @@ callBuiltin ctx variantType method hash base arguments result = do
   withArgs arguments $ \array count ->
     callBuiltinMethod function base array result count
 
--- | Calls a static method of a built-in type, given its variant type number.
-callStaticBuiltin :: (Storable r) => Context -> CInt -> String -> Int64 -> [Arg] -> IO r
-callStaticBuiltin ctx variantType method hash arguments =
-  alloca $ \result -> do
-    callBuiltin ctx variantType method hash nullPtr arguments (castPtr result)
-    peek result
-
 utility :: Context -> String -> Int64 -> [Arg] -> Ptr () -> IO ()
 utility ctx name hash arguments result = do
   namePtr <- stringName ctx name
@@ -572,17 +480,3 @@ utility ctx name hash arguments result = do
   when (function == nullFunPtr) $
     ioError (userError ("Utility function not found: " ++ name))
   withArgs arguments $ \array count -> callUtilityFunction function result array count
-
--- | Calls a utility function that returns nothing.
-callUtility :: Context -> String -> Int64 -> [Arg] -> IO ()
-callUtility ctx name hash arguments = utility ctx name hash arguments nullPtr
-
-callUtilityReturning :: (Storable r) => Context -> String -> Int64 -> [Arg] -> IO r
-callUtilityReturning ctx name hash arguments =
-  alloca $ \result -> do
-    utility ctx name hash arguments (castPtr result)
-    peek result
-
--- | Godot's @print@, which also reaches the output panel of the editor.
-printLine :: Context -> String -> IO ()
-printLine ctx text = callUtility ctx "print" 2648703342 [argVariantString ctx text]

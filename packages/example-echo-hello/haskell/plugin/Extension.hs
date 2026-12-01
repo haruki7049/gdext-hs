@@ -6,13 +6,14 @@ module Extension () where
 
 import Game (helloEcho)
 import Godot.Class (registerClass)
-import Godot.Core (printLine)
 import Godot.Extension (Setup, exportExtension)
+import Godot.Utility (gdPrint)
+import Godot.Variant (Variant (VariantString))
 
 setup :: Setup
 setup ctx version = do
   unregister <- registerClass ctx (helloEcho ctx version)
-  printLine ctx "[HASKELL] Registered the HelloEcho class."
+  gdPrint ctx (VariantString "[HASKELL] Registered the HelloEcho class.") []
   pure unregister
 
 $(exportExtension "godot_haskell_entry" 'setup)

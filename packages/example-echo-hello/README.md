@@ -10,8 +10,8 @@ the `HelloEcho` node, which is the main scene of the project:
 - an echo message is printed every 1.5 seconds
 
 The bindings, the loading of the extension and the header generation come from the
-`gdext` package. The bindings to the engine API are written by hand, and cover
-only what this example calls.
+`gdext` package. Its bindings to the engine are generated, and this example calls
+them directly.
 
 ## Development
 
@@ -57,9 +57,30 @@ Ship every file in `dist-game/` together, and start the game with
 | `godot/` | Godot project |
 | `packaging/` | Container image and script behind `just dist` |
 
-## Extending the bindings
+## Using the bindings
 
-Method hashes, argument types and enum values come from `extension_api.json`,
-which the build of `gdext` writes next to the generated header under
-`dist-newstyle`. The memory layouts assume a 64-bit Godot with single-precision
-vectors.
+The build of `gdext` generates these modules from `extension_api.json` of the
+local Godot executable, under `dist-newstyle`.
+
+| Module | Functions | Example |
+| --- | --- | --- |
+| `Godot.Classes.A` to `Z` | Methods, constructors and singletons of classes | `node2DSetPosition` |
+| `Godot.Builtin.A` to `Z` | Functions of the built-in types | `vector2Length` |
+| `Godot.Utility` | Utility functions | `gdRandfRange` |
+| `Godot.Variant` | The `Variant` type | `VariantString` |
+| `Godot.Types` | `Object`, `Vector2`, `Color` and the other types | `Rect2` |
+
+The letter of a module is the first one of the class or type name. Every function
+takes the `Context` first, and a method then takes the object. Names are made of
+the class or type name and the name in Godot; utility functions start with `gd`.
+Enums are integers.
+
+- `RefCounted` objects and values such as arrays are released automatically.
+- Other objects created with a `new` function have to be freed with
+  `destroyObject`, unless the engine takes them over, for example as children of
+  a node.
+- Dividing an integer vector by zero crashes the process.
+- Creating an editor class in a game, or a second instance of a server or
+  singleton class, can crash the engine.
+
+The memory layouts assume a 64-bit Godot with single-precision vectors.

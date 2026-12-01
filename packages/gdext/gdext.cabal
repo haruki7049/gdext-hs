@@ -80,7 +80,6 @@ library
     Godot.Classes.Y
     Godot.Classes.Z
     Godot.Core
-    Godot.Engine
     Godot.Extension
     Godot.Handle
     Godot.Interface
