@@ -1,0 +1,9 @@
+os := os() # It may be "linux", "macos", "windows"
+src := shell("cabal list-bin echo-hello:echo-hello-plugin --project-dir ./haskell")
+
+build:
+    cabal build all --project-dir ./haskell
+    cp {{src}} ./godot/bin/{{os}}
+
+run: build
+	godot --path ./godot

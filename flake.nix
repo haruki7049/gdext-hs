@@ -37,6 +37,7 @@
           nativeBuildInputs = [
             pkgs.godotPackages_4_5.godot # Godot
             pkgs.nil # Nix LSP
+            pkgs.just # Just task runner
           ];
 
           GDEXT_FINAL_DRV = config.haskellProjects.default.outputs.packages.gdext.package;
@@ -89,4 +90,3 @@
         };
     };
 }
-
