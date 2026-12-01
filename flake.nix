@@ -1,7 +1,7 @@
 {
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixpkgs-unstable";
-    systems.url = "github:nix-systems/default";
+    haskell-flake.url = "github:srid/haskell-flake";
     flake-parts = {
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";
@@ -15,13 +15,32 @@
   outputs =
     inputs:
     inputs.flake-parts.lib.mkFlake { inherit inputs; } {
-      systems = import inputs.systems;
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
+
       imports = [
         inputs.treefmt-nix.flakeModule
+        inputs.haskell-flake.flakeModule
       ];
 
       perSystem =
-        { pkgs, lib, ... }:
+        {
+          config,
+          lib,
+          pkgs,
+          ...
+        }:
+        let
+          nativeBuildInputs = [
+            pkgs.godotPacakges_4_5.godot # Godot
+            pkgs.nil # Nix LSP
+          ];
+
+          GDEXT_FINAL_DRV = config.haskellProjects.default.outputs.packages.gdext.package;
+        in
         {
           treefmt = {
             projectRootFile = ".git/config";
@@ -29,56 +48,45 @@
             # Nix
             programs.nixfmt.enable = true;
 
-            # C-language
-            programs.clang-format.enable = true;
-            settings.formatter.clang-format.excludes = [
-              "*/gdextension/*"
-            ];
-
             # Haskell
             programs.ormolu.enable = true;
-            programs.hlint.enable = true;
             programs.cabal-fmt.enable = true;
-
-            # Yaml
-            programs.yamlfmt.enable = true;
-            settings.formatter.yamlfmt.options = [
-              "-conf"
-              "./.yamlfmt.yaml"
-            ];
 
             # GitHub Actions
             programs.actionlint.enable = true;
 
             # Markdown
             programs.mdformat.enable = true;
+            # Keep the YAML front matter of agent skills (SKILL.md) intact
+            programs.mdformat.plugins = ps: [ ps.mdformat-frontmatter ];
 
             # ShellScript
             programs.shellcheck.enable = true;
             programs.shfmt.enable = true;
           };
 
-          devShells.default = pkgs.haskellPackages.developPackage {
-            root = ./.;
-            modifier =
-              drv:
-              pkgs.haskell.lib.addBuildTools drv ([
-                # Build tools
-                pkgs.just
-                pkgs.haskellPackages.stack
-                pkgs.haskellPackages.hsc2hs
+          haskellProjects.default = {
+            basePackages = pkgs.haskell.packages.ghc9103;
 
-                # Linter
-                pkgs.haskellPackages.hlint
+            devShell = {
+              enable = true;
+              hlsCheck.enable = true;
+              hoogle = true;
+              tools = hp: {
+                hspec-discover = hp.hspec-discover; # Hspec test discover & runner tool
+                hsc2hs = hp.hsc2hs;
+                hlint = hp.hlint;
+              };
 
-                # LSP
-                pkgs.haskellPackages.haskell-language-server
-                pkgs.nil
-
-                # Godot
-                pkgs.godotPackages_4_5.godot
-              ]);
+              mkShellArgs = {
+                inherit nativeBuildInputs;
+              };
+            };
           };
+
+          # packages.gdext is defined via haskell-flake.
+          packages.default = GDEXT_FINAL_DRV;
         };
     };
 }
+
