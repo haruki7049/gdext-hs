@@ -66,7 +66,7 @@
           };
 
           haskellProjects.default = {
-            basePackages = pkgs.haskell.packages.ghc9103;
+            basePackages = pkgs.haskell.packages.ghc912;
 
             devShell = {
               enable = true;
