@@ -1,6 +1,6 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 
--- | What the generated functions of the built-in types are made of.
+-- | What the generated functions are made of.
 --
 -- A call writes its result to a destination. The @result@ functions provide an
 -- initialized one, as methods, operators and getters assign to it, and the
@@ -10,6 +10,8 @@ module Godot.Support
 
     -- * Calls
     method,
+    classMethod,
+    utilityFunction,
     constructor,
     operator,
     getter,
@@ -30,6 +32,8 @@ module Godot.Support
     resultNodePath,
     resultOpaque,
     resultObject,
+    resultOwned,
+    resultBorrowed,
     resultVariant,
     constructedString,
     constructedStringName,
@@ -44,6 +48,7 @@ where
 
 import Control.Exception (bracket_)
 import Data.Int (Int64)
+import Data.Maybe (fromMaybe)
 import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
 import Foreign.C.Types (CInt)
@@ -71,6 +76,16 @@ method :: Context -> CInt -> String -> Int64 -> Maybe Arg -> [Arg] -> Invocation
 method ctx variantType name hash self arguments destination =
   maybe ($ nullPtr) withArg self $ \base ->
     callBuiltin ctx variantType name hash base arguments destination
+
+-- | A method of an engine class. A static method has no self.
+classMethod ::
+  Context -> String -> String -> Int64 -> Maybe Object -> [Arg] -> Invocation
+classMethod ctx className name hash self =
+  ptrcall ctx className name hash (fromMaybe (borrowedObject nullPtr) self)
+
+-- | A utility function of the engine.
+utilityFunction :: Context -> String -> Int64 -> [Arg] -> Invocation
+utilityFunction = utility
 
 -- | The constructor of the type with the given index.
 constructor :: Context -> CInt -> CInt -> [Arg] -> Invocation
@@ -217,12 +232,26 @@ constructedOpaque ctx invoke = do
   opaqueFromHandle
     <$> newHandle (handles ctx) value (destroy ctx variantType value >> free value)
 
+-- | An object of which it is only known that it is an @Object@: if it turns out
+-- to be @RefCounted@, a reference of its own is taken.
 resultObject :: Context -> Invocation -> IO Object
-resultObject ctx invoke =
+resultObject ctx invoke = resultPointer invoke >>= retainObject ctx
+
+-- | An object which comes with a reference, as methods return the @RefCounted@
+-- classes.
+resultOwned :: Context -> Invocation -> IO Object
+resultOwned ctx invoke = resultPointer invoke >>= adoptReference ctx
+
+-- | An object of a class which is not @RefCounted@.
+resultBorrowed :: Invocation -> IO Object
+resultBorrowed invoke = borrowedObject <$> resultPointer invoke
+
+resultPointer :: Invocation -> IO (Ptr ())
+resultPointer invoke =
   alloca $ \result -> do
     poke result nullPtr
     invoke (castPtr result)
-    peek result >>= retainObject ctx
+    peek result
 
 resultVariant :: Context -> Invocation -> IO Variant
 resultVariant ctx invoke =

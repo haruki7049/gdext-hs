@@ -53,6 +53,32 @@ library
     Godot.Builtin.Y
     Godot.Builtin.Z
     Godot.Class
+    Godot.Classes.A
+    Godot.Classes.B
+    Godot.Classes.C
+    Godot.Classes.D
+    Godot.Classes.E
+    Godot.Classes.F
+    Godot.Classes.G
+    Godot.Classes.H
+    Godot.Classes.I
+    Godot.Classes.J
+    Godot.Classes.K
+    Godot.Classes.L
+    Godot.Classes.M
+    Godot.Classes.N
+    Godot.Classes.O
+    Godot.Classes.P
+    Godot.Classes.Q
+    Godot.Classes.R
+    Godot.Classes.S
+    Godot.Classes.T
+    Godot.Classes.U
+    Godot.Classes.V
+    Godot.Classes.W
+    Godot.Classes.X
+    Godot.Classes.Y
+    Godot.Classes.Z
     Godot.Core
     Godot.Engine
     Godot.Extension
@@ -60,6 +86,7 @@ library
     Godot.Interface
     Godot.Support
     Godot.Types
+    Godot.Utility
     Godot.Variant
     GodotVersion
 
@@ -91,7 +118,34 @@ library
     Godot.Builtin.X
     Godot.Builtin.Y
     Godot.Builtin.Z
+    Godot.Classes.A
+    Godot.Classes.B
+    Godot.Classes.C
+    Godot.Classes.D
+    Godot.Classes.E
+    Godot.Classes.F
+    Godot.Classes.G
+    Godot.Classes.H
+    Godot.Classes.I
+    Godot.Classes.J
+    Godot.Classes.K
+    Godot.Classes.L
+    Godot.Classes.M
+    Godot.Classes.N
+    Godot.Classes.O
+    Godot.Classes.P
+    Godot.Classes.Q
+    Godot.Classes.R
+    Godot.Classes.S
+    Godot.Classes.T
+    Godot.Classes.U
+    Godot.Classes.V
+    Godot.Classes.W
+    Godot.Classes.X
+    Godot.Classes.Y
+    Godot.Classes.Z
     Godot.Types
+    Godot.Utility
     Godot.Variant
     GodotVersion
 

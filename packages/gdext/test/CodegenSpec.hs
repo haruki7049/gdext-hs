@@ -26,7 +26,10 @@ fixture =
           emptyBuiltin "Array" True
         ],
       apiVariantTypes = [("TYPE_NIL", 0), ("TYPE_ARRAY", 28)],
-      apiOperators = []
+      apiOperators = [],
+      apiClasses = [],
+      apiUtilities = [],
+      apiSingletons = []
     }
 
 render :: Api -> String
@@ -46,7 +49,10 @@ document =
       "global_enums"
         .= [ named "Variant.Type" ["values" .= [named "TYPE_ARRAY" ["value" .= int 28]]],
              named "Variant.Operator" ["values" .= ([] :: [Value])]
-           ]
+           ],
+      "classes" .= ([] :: [Value]),
+      "utility_functions" .= ([] :: [Value]),
+      "singletons" .= ([] :: [Value])
     ]
   where
     configuration name rest = object (("build_configuration" .= text name) : rest)
@@ -176,7 +182,83 @@ spec = do
     it "rejects two functions with the same name" $
       renderBuiltins functions {apiBuiltins = apiBuiltins functions ++ apiBuiltins functions}
         `shouldSatisfy` either (isInfixOf "Functions with the same name") (const False)
+
+  describe "renderClasses" $ do
+    it "renders one module for each letter" $
+      length (either error id (renderClasses engine)) `shouldBe` 26
+
+    it "constructs a class according to its reference counting" $ do
+      classModule 'N' `shouldSatisfy` isInfixOf "newNode ctx =\n  C.constructObject ctx \"Node\""
+      classModule 'R'
+        `shouldSatisfy` isInfixOf "newResource ctx =\n  C.newRefCounted ctx \"Resource\""
+      classModule 'S' `shouldSatisfy` (not . isInfixOf "newSceneTree")
+
+    it "receives an object according to what is known about its class" $ do
+      classModule 'N' `shouldSatisfy` isInfixOf "S.resultBorrowed (S.classMethod ctx \"Node\" \"get_tree\""
+      classModule 'N' `shouldSatisfy` isInfixOf "S.resultOwned ctx (S.classMethod ctx \"Node\" \"make\""
+      classModule 'R'
+        `shouldSatisfy` isInfixOf "S.resultObject ctx (S.classMethod ctx \"Resource\" \"get\""
+
+    it "calls a static method without self, and passes enums, pointers and typed arrays" $ do
+      classModule 'N'
+        `shouldSatisfy` isInfixOf "nodeMake :: Context -> Int64 -> Ptr () -> GArray -> IO Object"
+      classModule 'N' `shouldSatisfy` isInfixOf "\"make\" 2 Nothing"
+
+    it "leaves out the methods with a variable number of arguments" $
+      classModule 'N' `shouldSatisfy` (not . isInfixOf "nodeCall")
+
+    it "renders an accessor for a singleton" $
+      classModule 'S'
+        `shouldSatisfy` isInfixOf "sceneTreeSingleton ctx =\n  C.singletonObject ctx \"SceneTree\""
+
+    it "rejects two functions with the same name" $
+      renderClasses engine {apiClasses = apiClasses engine ++ apiClasses engine}
+        `shouldSatisfy` either (isInfixOf "Functions with the same name") (const False)
+
+  describe "renderUtility" $ do
+    it "prefixes the names" $
+      either error id (renderUtility engine)
+        `shouldSatisfy` isInfixOf "gdSin :: Context -> Double -> IO Double"
+
+    it "does not wrap the fixed arguments of a variadic function which are Variants" $
+      either error id (renderUtility engine)
+        `shouldSatisfy` isInfixOf "(map (V.argVariant ctx) ([a0] ++ rest))"
   where
+    classModule letter =
+      either error id (renderClasses engine) !! (fromEnum letter - fromEnum 'A')
+
+    engine =
+      fixture
+        { apiClasses =
+            [ Class "Object" False True [],
+              Class
+                "Node"
+                False
+                True
+                [ Method "get_tree" 1 [] (Just "SceneTree") False False,
+                  Method
+                    "make"
+                    2
+                    ["enum::Node.Mode", "const void*", "typedarray::int"]
+                    (Just "Resource")
+                    True
+                    False,
+                  Method "call" 3 ["StringName"] (Just "Variant") False True
+                ],
+              Class
+                "Resource"
+                True
+                True
+                [Method "get" 4 ["Resource"] (Just "Object") False False],
+              Class "SceneTree" False False []
+            ],
+          apiSingletons = [("SceneTree", "SceneTree")],
+          apiUtilities =
+            [ Method "sin" 5 ["float"] (Just "float") True False,
+              Method "print" 6 ["Variant"] Nothing True True
+            ]
+        }
+
     variants =
       fixture
         { apiBuiltins =

@@ -19,10 +19,15 @@ module Codegen
     renderTypes,
     renderVariant,
     renderBuiltins,
+    Class (..),
+    Utility (..),
+    renderClasses,
+    renderUtility,
     fieldPrefix,
   )
 where
 
+import Control.Monad (filterM)
 import Data.Aeson
   ( FromJSON (..),
     Key,
@@ -35,7 +40,7 @@ import Data.Aeson
   )
 import Data.Aeson.Types (Parser)
 import Data.Char (isUpper, toLower, toUpper)
-import Data.List (intercalate, nub, sortOn, (\\))
+import Data.List (group, intercalate, isPrefixOf, sort, sortOn)
 import Data.List.NonEmpty (NonEmpty (..), toList)
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.FilePath (takeDirectory, (</>))
@@ -52,7 +57,11 @@ data Api = Api
     -- | The values of the @Variant.Type@ enum
     apiVariantTypes :: [(String, Int)],
     -- | The values of the @Variant.Operator@ enum
-    apiOperators :: [(String, Int)]
+    apiOperators :: [(String, Int)],
+    apiClasses :: [Class],
+    apiUtilities :: [Method],
+    -- | The names of the singletons and of their classes
+    apiSingletons :: [(String, String)]
   }
 
 data Member = Member
@@ -160,6 +169,49 @@ instance FromJSON Constant where
   parseJSON = withObject "constant" $ \o ->
     Constant <$> o .: "name" <*> o .: "type"
 
+-- | A class of the engine
+data Class = Class
+  { className :: String,
+    classIsRefCounted :: Bool,
+    classIsInstantiable :: Bool,
+    -- | The methods which can be called, which excludes the virtual ones
+    classMethods :: [Method]
+  }
+
+instance FromJSON Class where
+  parseJSON = withObject "class" $ \o -> do
+    methods <- o .:? "methods" .!= []
+    Class
+      <$> o .: "name"
+      <*> o .: "is_refcounted"
+      <*> o .: "is_instantiable"
+      <*> (mapM classMethod =<< filterM isCallable methods)
+    where
+      isCallable method = not <$> method .: "is_virtual"
+
+      classMethod method =
+        Method
+          <$> method .: "name"
+          <*> method .: "hash"
+          <*> argumentTypes method
+          <*> (method .:? "return_value" >>= traverse (.: "type"))
+          <*> method .: "is_static"
+          <*> method .: "is_vararg"
+
+-- | A utility function, which is read like a static method.
+newtype Utility = Utility Method
+
+instance FromJSON Utility where
+  parseJSON = withObject "utility function" $ \o ->
+    fmap Utility $
+      Method
+        <$> o .: "name"
+        <*> o .: "hash"
+        <*> argumentTypes o
+        <*> o .:? "return_type"
+        <*> pure True
+        <*> o .: "is_vararg"
+
 argumentTypes :: Object -> Parser [String]
 argumentTypes o = o .:? "arguments" .!= [] >>= mapM (.: "type")
 
@@ -179,6 +231,9 @@ instance FromJSON Api where
       <*> o .: "builtin_classes"
       <*> mapM (pair "value") variantTypes
       <*> mapM (pair "value") operators
+      <*> o .: "classes"
+      <*> (map (\(Utility function) -> function) <$> o .: "utility_functions")
+      <*> (mapM (pair "type") =<< o .: "singletons")
     where
       namedEntry :: String -> [Object] -> Parser Object
       namedEntry wanted entries = do
@@ -201,12 +256,16 @@ generatedModules :: NonEmpty FilePath
 generatedModules =
   ("Godot" </> "Types.hs")
     :| ("Godot" </> "Variant.hs")
-    : ["Godot" </> "Builtin" </> [letter] ++ ".hs" | letter <- builtinLetters]
+    : [ "Godot" </> parent </> [letter] ++ ".hs"
+      | parent <- ["Builtin", "Classes"],
+        letter <- letters
+      ]
+    ++ ["Godot" </> "Utility.hs"]
 
--- | The modules of the functions of built-in types are named after the first
--- letter of the type names.
-builtinLetters :: [Char]
-builtinLetters = ['A' .. 'Z']
+-- | The modules of the functions of built-in types and classes are named after
+-- the first letters of the names of those.
+letters :: [Char]
+letters = ['A' .. 'Z']
 
 -- | Reads the API dump and writes 'generatedModules' to the directory.
 generate :: FilePath -> FilePath -> IO ()
@@ -214,10 +273,8 @@ generate apiFile outDir = do
   -- Remove old outputs so that a failed run cannot leave stale files behind.
   mapM_ (removePathForcibly . (outDir </>)) generatedModules
   api <- either fail pure =<< eitherDecodeFileStrict' apiFile
-  types <- either fail pure (renderTypes api)
-  variant <- either fail pure (renderVariant api)
-  builtins <- either fail pure (renderBuiltins api)
-  mapM_ (uncurry write) (zip (toList generatedModules) (types : variant : builtins))
+  contents <- either fail pure (renderBindings api)
+  mapM_ (uncurry write) (zip (toList generatedModules) contents)
   where
     write file contents = do
       createDirectoryIfMissing True (takeDirectory (outDir </> file))
@@ -574,9 +631,13 @@ data Kind
   | -- | @String@, @StringName@ or @NodePath@
     Text String
   | AnyValue
-  | EngineObject
+  | EngineObject Ownership
+  | RawPointer
   | -- | An opaque type, with its Haskell name
     Owned String
+
+-- | What is known about the reference counting of an object
+data Ownership = Unknown | Counted | Uncounted
 
 kindOf :: Api -> String -> Either String Kind
 kindOf api name
@@ -585,7 +646,13 @@ kindOf api name
   | name == "float" = Right (ByValue "Double")
   | name `elem` convertedTypes = Right (Text name)
   | name == "Variant" = Right AnyValue
-  | name == "Object" = Right EngineObject
+  | name == "Object" = Right (EngineObject Unknown)
+  | '*' `elem` name = Right RawPointer
+  | any (`isPrefixOf` name) ["enum::", "bitfield::"] = Right (ByValue "Int64")
+  | "typedarray::" `isPrefixOf` name = Right (Owned "GArray")
+  | "typeddictionary::" `isPrefixOf` name = Right (Owned "Dictionary")
+  | cls : _ <- [c | c <- apiClasses api, className c == name] =
+      Right (EngineObject (if classIsRefCounted cls then Counted else Uncounted))
   | otherwise =
       case [b | b <- apiBuiltins api, builtinName b == name] of
         builtin : _
@@ -599,7 +666,8 @@ haskellType Boolean = "Bool"
 haskellType (ByValue name) = name
 haskellType (Text _) = "String"
 haskellType AnyValue = "Variant"
-haskellType EngineObject = "Object"
+haskellType (EngineObject _) = "Object"
+haskellType RawPointer = "Ptr ()"
 haskellType (Owned name) = name
 
 -- | The expression which passes the variable as an argument.
@@ -611,7 +679,8 @@ argumentOf kind variable =
     Text "StringName" -> "C.argTemporaryStringName ctx " ++ variable
     Text name -> "C.arg" ++ name ++ " ctx " ++ variable
     AnyValue -> "V.argVariant ctx " ++ variable
-    EngineObject -> "C.argObject " ++ variable
+    EngineObject _ -> "C.argObject " ++ variable
+    RawPointer -> "C.argStorable " ++ variable
     Owned _ -> "C.argOpaque " ++ variable
 
 -- | Whether the engine builds the result or assigns it to an existing value.
@@ -628,7 +697,10 @@ resultOf destination kind call = reader ++ " (" ++ call ++ ")"
         Assigned -> "S.result" ++ name ++ " ctx"
         Constructed -> "S.constructed" ++ name ++ " ctx"
       Just AnyValue -> "S.resultVariant ctx"
-      Just EngineObject -> "S.resultObject ctx"
+      Just (EngineObject Unknown) -> "S.resultObject ctx"
+      Just (EngineObject Counted) -> "S.resultOwned ctx"
+      Just (EngineObject Uncounted) -> "S.resultBorrowed"
+      Just RawPointer -> "S.resultStorable"
       Just (Owned _) -> case destination of
         Assigned -> "S.resultOpaque ctx"
         Constructed -> "S.constructedOpaque ctx"
@@ -671,6 +743,51 @@ operatorSymbols =
     ("in", ("OP_IN", "In"))
   ]
 
+-- | The parameters for arguments of the types, and the expressions passing them.
+parametersOf :: Api -> [String] -> Either String ([(String, String)], [String])
+parametersOf api types = do
+  kinds <- mapM (kindOf api) types
+  let variables = ["a" ++ show i | i <- [0 :: Int ..]]
+  pure
+    ( zip variables (map haskellType kinds),
+      zipWith argumentOf kinds variables
+    )
+
+list :: [String] -> String
+list items = "[" ++ intercalate ", " items ++ "]"
+
+-- | A function with a variable number of arguments takes all of them as
+-- Variants, the fixed ones included. Takes the types and the variables of the
+-- fixed ones.
+variadicArguments :: [String] -> [String] -> String
+variadicArguments types variables = "(map (V.argVariant ctx) " ++ variants ++ ")"
+  where
+    fixed = zipWith toVariant types variables
+    toVariant "Variant" variable = variable
+    toVariant t variable = "V.Variant" ++ capitalize t ++ " " ++ variable
+    variants
+      | null fixed = "rest"
+      | otherwise = "(" ++ list fixed ++ " ++ rest)"
+
+-- | A method or utility function. Takes the parameter and the expression for
+-- self, if there is one, and the call up to the arguments.
+callableFunction ::
+  Api -> String -> [(String, String)] -> String -> Method -> Either String Function
+callableFunction api name self call m = do
+  (typed, arguments) <- parametersOf api (methodArguments m)
+  result <- mapM (kindOf api) (methodReturn m)
+  let passed
+        | methodIsVararg m = variadicArguments (methodArguments m) (map fst typed)
+        | otherwise = list arguments
+      extra = [("rest", "[Variant]") | methodIsVararg m]
+  pure
+    ( Function
+        name
+        (self ++ typed ++ extra)
+        (maybe "()" haskellType result)
+        (resultOf Assigned result (call ++ " " ++ passed))
+    )
+
 -- | The functions of one built-in type. Haskell has the numbers and booleans
 -- already, so of the primitive types only the operators whose other operand is
 -- not primitive are generated. (@Variant@ as the type of that operand stands for
@@ -701,57 +818,25 @@ builtinFunctions api builtin
       kind <- kindOf api name
       pure (("self", haskellType kind), argumentOf kind "self")
 
-    parameters types = do
-      kinds <- mapM (kindOf api) types
-      let variables = ["a" ++ show i | i <- [0 :: Int ..]]
-      pure
-        ( zip variables (map haskellType kinds),
-          zipWith argumentOf kinds variables
-        )
-
-    list items = "[" ++ intercalate ", " items ++ "]"
-
     methodFunction number m = do
-      (typed, arguments) <- parameters (methodArguments m)
-      result <- mapM (kindOf api) (methodReturn m)
       (self, selfExpression) <-
         if methodIsStatic m
           then pure ([], "Nothing")
           else do
             (parameter, argument) <- selfParameter
             pure ([parameter], "(Just (" ++ argument ++ "))")
-      -- A method with a variable number of arguments takes all of them as
-      -- Variants, the fixed ones included.
-      let fixed =
-            [ "V.Variant" ++ capitalize t ++ " " ++ variable
-            | (t, (variable, _)) <- zip (methodArguments m) typed
-            ]
-          variants
-            | null fixed = "rest"
-            | otherwise = "(" ++ list fixed ++ " ++ rest)"
-          passed
-            | methodIsVararg m = "(map (V.argVariant ctx) " ++ variants ++ ")"
-            | otherwise = list arguments
-          extra = [("rest", "[Variant]") | methodIsVararg m]
-          call =
+      let call =
             unwords
               [ "S.method ctx",
                 show number,
                 show (methodName m),
                 show (methodHash m),
-                selfExpression,
-                passed
+                selfExpression
               ]
-      pure
-        ( Function
-            (prefix ++ camelCase (methodName m))
-            (self ++ typed ++ extra)
-            (maybe "()" haskellType result)
-            (resultOf Assigned result call)
-        )
+      callableFunction api (prefix ++ camelCase (methodName m)) self call m
 
     constructorFunction number c = do
-      (typed, arguments) <- parameters (constructorArguments c)
+      (typed, arguments) <- parametersOf api (constructorArguments c)
       result <- kindOf api name
       let call =
             unwords
@@ -936,30 +1021,122 @@ renderFunction f =
   ]
 
 -- | Renders the modules with the functions of the built-in types, one for each
--- of 'builtinLetters'.
+-- of 'letters'.
 renderBuiltins :: Api -> Either String [String]
 renderBuiltins api = do
-  grouped <- mapM (\b -> (,) b <$> builtinFunctions api b) (apiBuiltins api)
-  let names = [functionName f | (_, functions) <- grouped, f <- functions]
-  case nub (names \\ nub names) of
+  grouped <- mapM (\b -> (,) (builtinName b) <$> builtinFunctions api b) (apiBuiltins api)
+  distinct (concatMap snd grouped)
+  pure (byLetter api "Godot.Builtin" "built-in types" grouped)
+
+-- Godot.Classes and Godot.Utility ---------------------------------------------
+
+-- | The constructor, the singleton accessor and the methods of one class.
+-- Methods with a variable number of arguments are not generated yet.
+classFunctions :: Api -> Class -> Either String [Function]
+classFunctions api cls = do
+  methods <- mapM methodFunction (filter (not . methodIsVararg) (classMethods cls))
+  pure (constructors ++ singletons ++ methods)
+  where
+    name = className cls
+
+    constructors =
+      [ Function ("new" ++ name) [] "Object" (construction ++ " ctx " ++ show name)
+      | classIsInstantiable cls
+      ]
+    construction
+      | classIsRefCounted cls = "C.newRefCounted"
+      | otherwise = "C.constructObject"
+
+    singletons =
+      [ Function
+          (fieldPrefix singleton ++ "Singleton")
+          []
+          "Object"
+          ("C.singletonObject ctx " ++ show singleton)
+      | (singleton, singletonClass) <- apiSingletons api,
+        singletonClass == name
+      ]
+
+    methodFunction m =
+      let (self, selfExpression)
+            | methodIsStatic m = ([], "Nothing")
+            | otherwise = ([("self", "Object")], "(Just self)")
+          call =
+            unwords
+              [ "S.classMethod ctx",
+                show name,
+                show (methodName m),
+                show (methodHash m),
+                selfExpression
+              ]
+       in callableFunction api (fieldPrefix name ++ camelCase (methodName m)) self call m
+
+utilityFunctions :: Api -> Either String [Function]
+utilityFunctions api = mapM function (apiUtilities api)
+  where
+    function m =
+      let call = unwords ["S.utilityFunction ctx", show (methodName m), show (methodHash m)]
+       in callableFunction api ("gd" ++ camelCase (methodName m)) [] call m
+
+-- | Renders the modules with the functions of the classes, one for each of
+-- 'letters'.
+renderClasses :: Api -> Either String [String]
+renderClasses api = do
+  grouped <- mapM (\c -> (,) (className c) <$> classFunctions api c) (apiClasses api)
+  distinct (concatMap snd grouped)
+  pure (byLetter api "Godot.Classes" "classes" grouped)
+
+renderUtility :: Api -> Either String String
+renderUtility api = do
+  functions <- utilityFunctions api
+  distinct functions
+  pure (renderModule api "Godot.Utility" "The utility functions of the engine." functions)
+
+distinct :: [Function] -> Either String ()
+distinct functions =
+  case [name | name : _ : _ <- group (sort (map functionName functions))] of
     [] -> Right ()
     duplicates -> Left ("Functions with the same name: " ++ unwords duplicates)
-  Right
-    [ renderBuiltinModule
-        api
-        letter
-        [f | (b, functions) <- grouped, startsWith letter (builtinName b), f <- functions]
-    | letter <- builtinLetters
-    ]
+
+-- | Splits the functions, which are given with the names of the types they
+-- belong to, into the modules for each of 'letters'.
+byLetter :: Api -> String -> String -> [(String, [Function])] -> [String]
+byLetter api parent what grouped =
+  [ renderModule
+      api
+      (parent ++ "." ++ [letter])
+      ("Functions of the " ++ what ++ " whose names start with " ++ [letter] ++ ".")
+      [f | (name, functions) <- grouped, startsWith letter name, f <- functions]
+  | letter <- letters
+  ]
   where
     startsWith letter = (== [letter]) . map toUpper . take 1
 
-renderBuiltinModule :: Api -> Char -> [Function] -> String
-renderBuiltinModule api letter functions =
+-- | Renders every module of 'generatedModules', in their order.
+renderBindings :: Api -> Either String [String]
+renderBindings api = do
+  types <- renderTypes api
+  variant <- renderVariant api
+  builtins <- renderBuiltins api
+  classes <- renderClasses api
+  utility <- renderUtility api
+  -- The names have to be distinct across the modules too, as users combine them.
+  allFunctions <-
+    concat
+      <$> sequence
+        [ concat <$> mapM (builtinFunctions api) (apiBuiltins api),
+          concat <$> mapM (classFunctions api) (apiClasses api),
+          utilityFunctions api
+        ]
+  distinct allFunctions
+  pure ([types, variant] ++ builtins ++ classes ++ [utility])
+
+renderModule :: Api -> String -> String -> [Function] -> String
+renderModule api name description functions =
   unlines $
     [ "{-# OPTIONS_GHC -Wno-unused-imports #-}",
       "",
-      "-- | Functions of the built-in types whose names start with " ++ [letter] ++ ".",
+      "-- | " ++ description,
       "-- Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
       "-- Do not edit."
     ]
@@ -972,6 +1149,7 @@ renderBuiltinModule api letter functions =
             "where",
             "",
             "import Data.Int (Int64)",
+            "import Foreign.Ptr (Ptr)",
             "import Godot.Core (Context)",
             "import qualified Godot.Core as C",
             "import qualified Godot.Support as S",
@@ -983,7 +1161,6 @@ renderBuiltinModule api letter functions =
           ]
             ++ concatMap renderFunction functions
   where
-    name = "Godot.Builtin." ++ [letter]
     types =
       "Object"
         : [ typeName (builtinName b)

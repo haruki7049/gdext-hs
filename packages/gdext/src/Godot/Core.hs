@@ -18,6 +18,9 @@ module Godot.Core
     module Godot.Types,
     newOpaque,
     newRefCounted,
+    constructObject,
+    destroyObject,
+    singletonObject,
     adoptReference,
 
     -- * Arguments
@@ -74,6 +77,8 @@ module Godot.Core
     peekString,
     peekAsString,
     retainObject,
+    ptrcall,
+    utility,
   )
 where
 
@@ -164,6 +169,29 @@ newRefCounted ctx className = do
   callMethod ctx "Object" "notification" 4023243586 object [argInt 0, argBool False]
   _ <- callMethodReturning ctx "RefCounted" "init_ref" 2240911060 object [] :: IO Word8
   adoptReference ctx pointer
+
+-- | Instantiates an engine class which is not derived from @RefCounted@. The
+-- object lives until the engine or 'destroyObject' frees it.
+constructObject :: Context -> String -> IO Object
+constructObject ctx className = do
+  name <- stringName ctx className
+  object <- borrowedObject <$> classdbConstructObject2 (interface ctx) name
+  -- NOTIFICATION_POSTINITIALIZE has to be sent after construction.
+  callMethod ctx "Object" "notification" 4023243586 object [argInt 0, argBool False]
+  pure object
+
+-- | Frees an object which is not @RefCounted@. The object, and every other
+-- 'Object' referring to it, must not be used afterwards.
+destroyObject :: Context -> Object -> IO ()
+destroyObject ctx (Object pointer Nothing) = objectDestroy (interface ctx) pointer
+destroyObject _ (Object _ (Just _)) =
+  ioError (userError "A RefCounted object is freed by releasing its references")
+
+-- | The engine singleton with the name.
+singletonObject :: Context -> String -> IO Object
+singletonObject ctx name = do
+  namePointer <- stringName ctx name
+  borrowedObject <$> globalGetSingleton (interface ctx) namePointer
 
 -- | Takes over a reference to a @RefCounted@ object, which is given back once
 -- the result is no longer used.
@@ -541,6 +569,8 @@ utility :: Context -> String -> Int64 -> [Arg] -> Ptr () -> IO ()
 utility ctx name hash arguments result = do
   namePtr <- stringName ctx name
   function <- variantGetPtrUtilityFunction (interface ctx) namePtr hash
+  when (function == nullFunPtr) $
+    ioError (userError ("Utility function not found: " ++ name))
   withArgs arguments $ \array count -> callUtilityFunction function result array count
 
 -- | Calls a utility function that returns nothing.
