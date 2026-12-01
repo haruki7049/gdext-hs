@@ -1,2 +1,3 @@
 packages:
   ./packages/gdext
+  ./examples/echo-hello/haskell
