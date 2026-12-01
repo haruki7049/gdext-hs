@@ -7,3 +7,10 @@ build:
 
 run: build
 	godot --path ./godot
+
+# Build a distributable Linux x86_64 game into ./dist-game
+dist:
+    podman build -t echo-hello-dist ./packaging
+    rm -rf ./dist-game
+    mkdir ./dist-game
+    podman run --rm -v "{{justfile_directory()}}/../..:/repo:ro" -v "{{justfile_directory()}}/dist-game:/out" echo-hello-dist
