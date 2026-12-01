@@ -1,4 +1,5 @@
 {-# LANGUAGE RankNTypes #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 -- | Shared state, built-in value types and the three ways of calling into the
 -- engine: class methods, built-in type methods and utility functions.
@@ -10,13 +11,14 @@ module Godot.Core
     Context (..),
     newContext,
     freeContext,
+    releasePendingValues,
     stringName,
 
     -- * Values
-    Object (..),
-    Vector2 (..),
-    Color (..),
-    Rect2 (..),
+    module Godot.Types,
+    newOpaque,
+    newRefCounted,
+    adoptReference,
 
     -- * Arguments
     Arg,
@@ -27,6 +29,7 @@ module Godot.Core
     argColor,
     argRect2,
     argObject,
+    argOpaque,
     argString,
     argStringName,
     argNodePath,
@@ -38,6 +41,7 @@ module Godot.Core
     callMethodReturning,
     callMethodString,
     callMethodObject,
+    callMethodRef,
     callStaticBuiltin,
     callUtility,
     callUtilityReturning,
@@ -46,21 +50,24 @@ module Godot.Core
 where
 
 import Control.Exception (bracket_)
-import Control.Monad (forM_)
+import Control.Monad (forM_, when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import qualified Data.Map.Strict as Map
+import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
 import Foreign.C.String (castCharToCChar)
 import Foreign.C.Types (CDouble (..), CInt)
 import Foreign.Marshal.Alloc (alloca, allocaBytes, free, mallocBytes)
 import Foreign.Marshal.Array (withArray0, withArrayLen)
-import Foreign.Marshal.Utils (fillBytes, fromBool, with)
-import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
+import Foreign.Marshal.Utils (fillBytes, fromBool, toBool, with)
+import Foreign.Ptr (Ptr, castPtr, nullPtr)
 import Foreign.Storable (Storable (..))
 import qualified GHC.Foreign as GHC
 import GHC.IO.Encoding (utf8)
+import Godot.Handle
 import Godot.Interface
+import Godot.Types
 
 data Context = Context
   { interface :: Interface,
@@ -68,18 +75,33 @@ data Context = Context
     library :: Ptr (),
     -- | Every @StringName@ created so far. They live as long as the context.
     names :: IORef (Map.Map String (Ptr ())),
-    methodBinds :: IORef (Map.Map (String, String) (Ptr ()))
+    methodBinds :: IORef (Map.Map (String, String) (Ptr ())),
+    -- | Every value which has to be released
+    handles :: HandleStore
   }
 
+-- | Has to be called on the main thread of the engine.
 newContext :: Interface -> Ptr () -> IO Context
-newContext api libraryPtr = Context api libraryPtr <$> newIORef Map.empty <*> newIORef Map.empty
+newContext api libraryPtr =
+  Context api libraryPtr
+    <$> newIORef Map.empty
+    <*> newIORef Map.empty
+    <*> newHandleStore
 
+-- | Releases every remaining value and frees the context.
 freeContext :: Context -> IO ()
 freeContext ctx = do
+  -- Releasing calls into the engine, which needs the cached names.
+  closeHandleStore (handles ctx)
   cached <- readIORef (names ctx)
   forM_ (Map.elems cached) $ \name -> do
     destroy ctx typeStringName name
     free name
+
+-- | Releases the values which Haskell no longer refers to. The callbacks of the
+-- engine do this on entry. Only the main thread releases anything.
+releasePendingValues :: Context -> IO ()
+releasePendingValues ctx = releasePending (handles ctx)
 
 -- | Returns a pointer to the cached @StringName@ with the given ASCII content.
 stringName :: Context -> String -> IO (Ptr ())
@@ -95,36 +117,38 @@ stringName ctx text = do
 
 -- Values ----------------------------------------------------------------------
 
-newtype Object = Object (Ptr ())
+-- | A new, empty value of an opaque built-in type, such as an @Array@.
+newOpaque :: forall a. (Opaque a) => Context -> IO a
+newOpaque ctx = do
+  let variantType = opaqueType (Proxy :: Proxy a)
+  value <- mallocBytes (opaqueSize (Proxy :: Proxy a))
+  construct ctx variantType 0 value []
+  opaqueFromHandle
+    <$> newHandle (handles ctx) value (destroy ctx variantType value >> free value)
 
-data Vector2 = Vector2 Float Float
+-- | Instantiates an engine class derived from @RefCounted@.
+newRefCounted :: Context -> String -> IO Object
+newRefCounted ctx className = do
+  name <- stringName ctx className
+  pointer <- classdbConstructObject2 (interface ctx) name
+  let object = borrowedObject pointer
+  -- NOTIFICATION_POSTINITIALIZE has to be sent after construction.
+  callMethod ctx "Object" "notification" 4023243586 object [argInt 0, argBool False]
+  _ <- callMethodReturning ctx "RefCounted" "init_ref" 2240911060 object [] :: IO Word8
+  adoptReference ctx pointer
 
-data Color = Color Float Float Float Float
-
--- | Position and size.
-data Rect2 = Rect2 Vector2 Vector2
-
-instance Storable Vector2 where
-  sizeOf _ = 8
-  alignment _ = 4
-  peek p = Vector2 <$> peekByteOff p 0 <*> peekByteOff p 4
-  poke p (Vector2 x y) = pokeByteOff p 0 x >> pokeByteOff p 4 y
-
-instance Storable Color where
-  sizeOf _ = 16
-  alignment _ = 4
-  peek p = Color <$> peekByteOff p 0 <*> peekByteOff p 4 <*> peekByteOff p 8 <*> peekByteOff p 12
-  poke p (Color r g b a) = do
-    pokeByteOff p 0 r
-    pokeByteOff p 4 g
-    pokeByteOff p 8 b
-    pokeByteOff p 12 a
-
-instance Storable Rect2 where
-  sizeOf _ = 16
-  alignment _ = 4
-  peek p = Rect2 <$> peek (castPtr p) <*> peek (p `plusPtr` 8)
-  poke p (Rect2 position size) = poke (castPtr p) position >> poke (p `plusPtr` 8) size
+-- | Takes over a reference to a @RefCounted@ object, which is given back once
+-- the result is no longer used.
+adoptReference :: Context -> Ptr () -> IO Object
+adoptReference ctx pointer
+  | pointer == nullPtr = pure (borrowedObject pointer)
+  | otherwise = Object pointer . Just <$> newHandle (handles ctx) pointer unreference
+  where
+    unreference = do
+      isLast <-
+        callMethodReturning ctx "RefCounted" "unreference" 2240911060 (borrowedObject pointer) []
+      when (toBool (isLast :: Word8)) $
+        objectDestroy (interface ctx) pointer
 
 -- Variant types (GDExtensionVariantType) and their sizes ----------------------
 
@@ -204,7 +228,12 @@ argRect2 :: Rect2 -> Arg
 argRect2 = argStorable
 
 argObject :: Object -> Arg
-argObject (Object pointer) = argStorable pointer
+argObject object@(Object pointer _) = Arg $ \action ->
+  withObject object $ \_ -> with pointer (action . castPtr)
+
+-- | A value of an opaque built-in type.
+argOpaque :: (Opaque a) => a -> Arg
+argOpaque value = Arg (withHandle (opaqueHandle value))
 
 argString :: Context -> String -> Arg
 argString ctx text = Arg (withString ctx text)
@@ -276,10 +305,11 @@ methodBind ctx className method hash = do
           (Map.insert (className, method) bind m, bind)
 
 ptrcall :: Context -> String -> String -> Int64 -> Object -> [Arg] -> Ptr () -> IO ()
-ptrcall ctx className method hash (Object object) arguments result = do
+ptrcall ctx className method hash object arguments result = do
   bind <- methodBind ctx className method hash
   withArgs arguments $ \array _ ->
-    objectMethodBindPtrcall (interface ctx) bind object array result
+    withObject object $ \self ->
+      objectMethodBindPtrcall (interface ctx) bind self array result
 
 -- | Calls a class method that returns nothing. The class name, method name and
 -- hash come from @extension_api.json@.
@@ -304,14 +334,24 @@ callMethodString ctx className method hash object arguments =
       ptrcall ctx className method hash object arguments result
       peekString ctx result
 
--- | Calls a class method that returns an object. For a @RefCounted@ result the
--- caller receives a reference, which it has to release.
+-- | Calls a class method that returns an object which is not @RefCounted@.
 callMethodObject :: Context -> String -> String -> Int64 -> Object -> [Arg] -> IO Object
 callMethodObject ctx className method hash object arguments =
+  borrowedObject <$> callMethodPointer ctx className method hash object arguments
+
+-- | Calls a class method that returns a @RefCounted@ object. The reference which
+-- comes with it is given back once the result is no longer used.
+callMethodRef :: Context -> String -> String -> Int64 -> Object -> [Arg] -> IO Object
+callMethodRef ctx className method hash object arguments =
+  callMethodPointer ctx className method hash object arguments >>= adoptReference ctx
+
+callMethodPointer ::
+  Context -> String -> String -> Int64 -> Object -> [Arg] -> IO (Ptr ())
+callMethodPointer ctx className method hash object arguments =
   alloca $ \result -> do
     poke result nullPtr
     ptrcall ctx className method hash object arguments (castPtr result)
-    Object <$> peek result
+    peek result
 
 callBuiltin ::
   Context -> CInt -> String -> Int64 -> Ptr () -> [Arg] -> Ptr () -> IO ()

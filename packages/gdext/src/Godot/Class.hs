@@ -104,6 +104,7 @@ registerClass ctx spec = do
     methodName <- stringName ctx (virtualName virtual)
     callback <- wrapCallVirtual $ \instancePtr arguments _result ->
       guarded (virtualName virtual) () $ do
+        releasePendingValues ctx
         state <- deRefStablePtr (castPtrToStablePtr instancePtr)
         virtualCall virtual state arguments
     pure (methodName, callback)
@@ -111,7 +112,8 @@ registerClass ctx spec = do
   create <- wrapCreateInstance $ \_classData notifyPostInitialize ->
     guarded "create_instance" nullPtr $ do
       pointer <- classdbConstructObject2 api parent
-      let object = Object pointer
+      releasePendingValues ctx
+      let object = borrowedObject pointer
       state <- newInstance spec object
       stable <- newStablePtr state
       objectSetInstance api pointer name (castStablePtrToPtr stable)

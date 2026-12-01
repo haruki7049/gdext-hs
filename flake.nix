@@ -78,8 +78,8 @@
               hlsCheck.enable = true;
               hoogle = true;
 
-              # build-type: Hooks packages need it in `setup-depends`
-              extraLibraries = hp: { inherit (hp) Cabal-hooks; };
+              # `setup-depends` of the build-type: Hooks packages
+              extraLibraries = hp: { inherit (hp) aeson Cabal-hooks; };
 
               tools = hp: {
                 hspec-discover = hp.hspec-discover; # Hspec test discover & runner tool

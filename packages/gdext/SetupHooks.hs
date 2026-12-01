@@ -5,12 +5,14 @@
 -- | Hooks of the @gdext@ package.
 --
 -- Generates the GDExtension interface header and the extension API dump from
--- the local Godot executable before the library is built.
+-- the local Godot executable, and then the bindings from that dump (see
+-- @Codegen.hs@), before the library is built.
 --
 -- Every output goes to the library's autogen directory under @dist-newstyle@,
 -- which Cabal already puts on the C include path.
 module SetupHooks (setupHooks) where
 
+import qualified Codegen
 import Control.Monad (filterM, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (isSuffixOf)
@@ -39,9 +41,9 @@ setupHooks =
           }
     }
 
--- | Argument of the generator. Cabal re-runs the rule whenever this value
+-- | Argument of the dump. Cabal re-runs the rule whenever this value
 -- differs from the one of the previous build, e.g. after a Godot upgrade.
-type GeneratorInput =
+type DumpInput =
   ( FilePath, -- Godot executable
     String, -- Godot version
     FilePath, -- output directory
@@ -56,7 +58,23 @@ versionModule = "GodotVersion.hs"
 
 -- | The files written by Godot itself.
 dumpedFiles :: [FilePath]
-dumpedFiles = ["gdextension_interface.h", "extension_api.json"]
+dumpedFiles = ["gdextension_interface.h", apiFile]
+
+apiFile :: FilePath
+apiFile = "extension_api.json"
+
+-- | The position of 'apiFile' among the outputs of the dump rule, which start
+-- with 'versionModule'.
+apiOutput :: Word
+apiOutput = 2
+
+-- | The source of the generator, relative to the package directory.
+generatorFile :: FilePath
+generatorFile = "Codegen.hs"
+
+generateBindings :: (FilePath, String) -> IO ()
+generateBindings (outDir, _) =
+  Codegen.generate (outDir FP.</> apiFile) outDir
 
 gdextensionRules :: PreBuildComponentInputs -> RulesM ()
 gdextensionRules PreBuildComponentInputs {localBuildInfo = lbi, targetInfo = target} =
@@ -67,7 +85,7 @@ gdextensionRules PreBuildComponentInputs {localBuildInfo = lbi, targetInfo = tar
           autogenDir = autogenComponentModulesDir lbi clbi
       godot <- liftIO findGodot
       version <- liftIO (takeWhile (/= '\n') <$> readProcess godot ["--version"] "")
-      let input :: GeneratorInput
+      let input :: DumpInput
           input =
             ( godot,
               version,
@@ -80,11 +98,26 @@ gdextensionRules PreBuildComponentInputs {localBuildInfo = lbi, targetInfo = tar
       -- file changes. A monitor on a file that never exists is always considered
       -- changed, so a new Godot version or GODOT value is noticed on every build.
       addRuleMonitors [monitorFileExistence ".always-check-godot-version"]
-      registerRule_ "gdextension" $
+      -- A change of the generator alone would not re-run its rule, so its
+      -- source is a part of the argument.
+      -- The hooks do not run in the package directory.
+      generatorSource <-
+        liftIO (readFile (interpretSymbolicPathLBI lbi (makeRelativePathEx generatorFile)))
+      dumpRule <-
+        registerRule "gdextension" $
+          staticRule
+            (mkCommand (static Dict) (static dump) input)
+            []
+            (output versionModule :| map output dumpedFiles)
+      let generatorInput =
+            ( interpretSymbolicPathLBI lbi autogenDir,
+              length generatorSource `seq` generatorSource
+            )
+      registerRule_ "bindings" $
         staticRule
-          (mkCommand (static Dict) (static generate) input)
-          []
-          (output versionModule :| map output dumpedFiles)
+          (mkCommand (static Dict) (static generateBindings) generatorInput)
+          [RuleDependency (RuleOutput dumpRule apiOutput)]
+          (fmap output Codegen.generatedModules)
     _ -> pure ()
 
 -- | The @GODOT@ environment variable takes precedence over @godot@ in @PATH@.
@@ -99,8 +132,8 @@ findGodot = do
     Just path -> makeAbsolute path
     Nothing -> fail ("Godot executable not found: " ++ name)
 
-generate :: GeneratorInput -> IO ()
-generate (godot, version, outDir, buildDir, cSourcePaths) = do
+dump :: DumpInput -> IO ()
+dump (godot, version, outDir, buildDir, cSourcePaths) = do
   -- Remove old outputs so that a failed run cannot leave stale files behind.
   mapM_ (removePathForcibly . (outDir FP.</>)) (versionModule : dumpedFiles)
   -- Cabal only compares a C source with its object file, not with the headers it

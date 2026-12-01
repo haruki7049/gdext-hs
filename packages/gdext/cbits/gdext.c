@@ -2,6 +2,22 @@
  * generated header. */
 #include "gdextension_interface.h"
 #include <stddef.h>
+#include <stdint.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+
+/* Identifies the calling OS thread. */
+uintptr_t hs_gd_thread_id(void) {
+#ifdef _WIN32
+  return (uintptr_t)GetCurrentThreadId();
+#else
+  return (uintptr_t)pthread_self();
+#endif
+}
 
 void hs_gd_fill_initialization(
     GDExtensionInitialization *r_initialization,

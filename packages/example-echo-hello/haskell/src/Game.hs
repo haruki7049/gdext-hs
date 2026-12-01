@@ -39,7 +39,6 @@ import Godot.Engine
     queueRedraw,
     randfRange,
     randomize,
-    releaseTween,
     setAntialiased,
     setControlRect,
     setControlScale,
@@ -147,7 +146,6 @@ ready ctx version hello = do
       (home block)
       1.4
       (0.04 * fromIntegral (blockColumn block))
-  releaseTween ctx tween
 
   os <- getOsName ctx
   cpus <- getProcessorCount ctx

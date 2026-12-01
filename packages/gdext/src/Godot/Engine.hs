@@ -46,7 +46,6 @@ module Godot.Engine
     -- * Tween
     Tween,
     createParallelTween,
-    releaseTween,
     tweenPosition,
 
     -- * Utility functions and built-in types
@@ -59,11 +58,9 @@ module Godot.Engine
   )
 where
 
-import Control.Monad (when)
+import Control.Monad (void)
 import Data.Int (Int64)
-import Data.Word (Word8)
 import Foreign.C.Types (CDouble (..))
-import Foreign.Marshal.Utils (toBool)
 import Godot.Core
 import Godot.Interface
 
@@ -73,24 +70,17 @@ import Godot.Interface
 newObject :: Context -> String -> IO Object
 newObject ctx className = do
   name <- stringName ctx className
-  object <- Object <$> classdbConstructObject2 (interface ctx) name
+  object <- borrowedObject <$> classdbConstructObject2 (interface ctx) name
   -- NOTIFICATION_POSTINITIALIZE has to be sent after construction.
   callMethod ctx "Object" "notification" 4023243586 object [argInt 0, argBool False]
   pure object
-
--- | Gives back a reference to a @RefCounted@ object.
-release :: Context -> Object -> IO ()
-release ctx object@(Object pointer) = do
-  isLast <- callMethodReturning ctx "RefCounted" "unreference" 2240911060 object []
-  when (toBool (isLast :: Word8)) $
-    objectDestroy (interface ctx) pointer
 
 -- Singletons ------------------------------------------------------------------
 
 singleton :: Context -> String -> IO Object
 singleton ctx name = do
   namePtr <- stringName ctx name
-  Object <$> globalGetSingleton (interface ctx) namePtr
+  borrowedObject <$> globalGetSingleton (interface ctx) namePtr
 
 getFramesPerSecond :: Context -> IO Double
 getFramesPerSecond ctx = do
@@ -279,19 +269,15 @@ setAntialiased ctx polygon enabled =
 
 -- Tween -----------------------------------------------------------------------
 
--- | A reference to a @Tween@, to be given back with 'releaseTween'.
+-- | A reference to a @Tween@
 newtype Tween = Tween Object
 
 -- | A tween bound to the node, running all of its tweeners at the same time.
 createParallelTween :: Context -> Object -> IO Tween
 createParallelTween ctx node = do
-  tween <- callMethodObject ctx "Node" "create_tween" 3426978995 node []
-  callMethodObject ctx "Tween" "set_parallel" 1942052223 tween [argBool True] >>= release ctx
+  tween <- callMethodRef ctx "Node" "create_tween" 3426978995 node []
+  _ <- callMethodRef ctx "Tween" "set_parallel" 1942052223 tween [argBool True]
   pure (Tween tween)
-
--- | The scene tree keeps a running tween alive on its own.
-releaseTween :: Context -> Tween -> IO ()
-releaseTween ctx (Tween tween) = release ctx tween
 
 -- | Moves a @Node2D@ to the target, overshooting a little before it settles.
 tweenPosition ::
@@ -306,7 +292,7 @@ tweenPosition ::
   IO ()
 tweenPosition ctx (Tween tween) node target duration delay = do
   tweener <-
-    callMethodObject
+    callMethodRef
       ctx
       "Tween"
       "tween_property"
@@ -317,10 +303,9 @@ tweenPosition ctx (Tween tween) node target duration delay = do
   configure "set_trans" 1899107404 tweener (argInt 10)
   configure "set_ease" 1080455622 tweener (argInt 1)
   configure "set_delay" 2171559331 tweener (argFloat delay)
-  release ctx tweener
   where
     configure method hash tweener argument =
-      callMethodObject ctx "PropertyTweener" method hash tweener [argument] >>= release ctx
+      void (callMethodRef ctx "PropertyTweener" method hash tweener [argument])
 
 -- Utility functions and built-in types ----------------------------------------
 
