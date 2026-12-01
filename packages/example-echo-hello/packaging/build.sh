@@ -5,8 +5,8 @@ set -euo pipefail
 work=$(mktemp -d)
 # Work on a copy, without the artifacts built on the host
 tar -C /repo --exclude=dist-newstyle --exclude=dist-game --exclude=.godot --exclude='*.so' \
-	-cf - packages examples/echo-hello | tar -C "$work" -xf -
-project=$work/examples/echo-hello
+	-cf - cabal.project packages | tar -C "$work" -xf -
+project=$work/packages/example-echo-hello
 bin=$project/godot/bin/linux
 
 cd "$project/haskell"
