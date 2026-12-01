@@ -1,4 +1,4 @@
-# echo-hello
+# example-echo-hello
 
 A GDExtension written in Haskell that says hello, and lets it echo. It registers
 the `HelloEcho` node, which is the main scene of the project:
