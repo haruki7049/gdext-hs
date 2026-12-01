@@ -35,7 +35,7 @@
         }:
         let
           nativeBuildInputs = [
-            pkgs.godotPacakges_4_5.godot # Godot
+            pkgs.godotPackages_4_5.godot # Godot
             pkgs.nil # Nix LSP
           ];
 
