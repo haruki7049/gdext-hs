@@ -72,6 +72,8 @@
             devShell = {
               enable = true;
               hlsCheck.enable = true;
+              # build-type: Hooks packages need it in `setup-depends`
+              extraLibraries = hp: { inherit (hp) Cabal-hooks; };
               hoogle = true;
               tools = hp: {
                 hspec-discover = hp.hspec-discover; # Hspec test discover & runner tool
