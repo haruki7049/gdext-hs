@@ -11,6 +11,7 @@ module Codegen
     generate,
     generatedModules,
     renderTypes,
+    renderVariant,
     fieldPrefix,
   )
 where
@@ -99,7 +100,7 @@ select key entries = do
 
 -- | The modules written by 'generate', relative to the output directory.
 generatedModules :: NonEmpty FilePath
-generatedModules = ("Godot" </> "Types.hs") :| []
+generatedModules = ("Godot" </> "Types.hs") :| ["Godot" </> "Variant.hs"]
 
 -- | Reads the API dump and writes 'generatedModules' to the directory.
 generate :: FilePath -> FilePath -> IO ()
@@ -108,7 +109,8 @@ generate apiFile outDir = do
   mapM_ (removePathForcibly . (outDir </>)) generatedModules
   api <- either fail pure =<< eitherDecodeFileStrict' apiFile
   types <- either fail pure (renderTypes api)
-  mapM_ (uncurry write) (zip (toList generatedModules) [types])
+  variant <- either fail pure (renderVariant api)
+  mapM_ (uncurry write) (zip (toList generatedModules) [types, variant])
   where
     write file contents = do
       createDirectoryIfMissing True (takeDirectory (outDir </> file))
@@ -316,3 +318,131 @@ renderOpaque api name = do
       "  opaqueHandle (" ++ haskell ++ " handle) = handle",
       ""
     ]
+
+-- Godot.Variant ---------------------------------------------------------------
+
+-- | How the module handles the values of one type of @Variant.Type@.
+data Alternative = Alternative
+  { alternativeNumber :: Int,
+    -- | The name of the constructor of @Variant@
+    alternativeConstructor :: String,
+    -- | The Haskell type of the value, if there is one
+    alternativePayload :: Maybe String,
+    -- | The expression building the Variant from the value @x@
+    alternativeWith :: String,
+    -- | The action reading the value from @variant@
+    alternativePeek :: String
+  }
+
+alternative :: Api -> (String, Int) -> Either String Alternative
+alternative api (key, number)
+  | key == "TYPE_OBJECT" =
+      build
+        "Object"
+        (Just "Object")
+        "withObjectVariant ctx x action"
+        "VariantObject <$> peekObjectVariant ctx variant"
+  | otherwise = do
+      builtin <- maybe (Left ("No built-in type for " ++ key)) Right matching
+      classify (builtinName builtin) (builtinHasDestructor builtin)
+  where
+    matching =
+      lookup
+        (filter (/= '_') (drop (length ("TYPE_" :: String)) key))
+        [(map toUpper (builtinName b), b) | b <- apiBuiltins api]
+
+    build suffix payload with peek =
+      Right (Alternative number ("Variant" ++ suffix) payload with peek)
+
+    classify name hasDestructor
+      | name == "Nil" =
+          build name Nothing "withNilVariant ctx action" "pure VariantNil"
+      | name == "bool" =
+          build
+            "Bool"
+            (Just "Bool")
+            (storable "(fromBool x :: Word8)")
+            ("VariantBool . toBool <$> (" ++ peekStorable ++ " :: IO Word8)")
+      | name == "int" = byValue "Int" "Int64"
+      | name == "float" = byValue "Float" "Double"
+      | name `elem` convertedTypes =
+          build
+            name
+            (Just "String")
+            ("with" ++ name ++ "Variant ctx x action")
+            ("Variant" ++ name ++ " <$> peek" ++ name ++ "Variant ctx variant")
+      -- Types with a fixed layout, and plain numbers such as RID
+      | name `elem` map fst (apiLayouts api) || not hasDestructor =
+          byValue (capitalize name) (typeName name)
+      | otherwise =
+          build
+            (capitalize name)
+            (Just (typeName name))
+            "withOpaqueVariant ctx x action"
+            ("Variant" ++ capitalize name ++ " <$> peekOpaqueVariant ctx variant")
+
+    byValue suffix payload =
+      build
+        suffix
+        (Just payload)
+        (storable "x")
+        ("Variant" ++ suffix ++ " <$> " ++ peekStorable)
+
+    storable value =
+      "withStorableVariant ctx " ++ show number ++ " " ++ value ++ " action"
+
+    peekStorable = "peekStorableVariant ctx " ++ show number ++ " variant"
+
+-- | Renders the module with the sum type of everything a Variant can hold.
+renderVariant :: Api -> Either String String
+renderVariant api = do
+  alternatives <-
+    mapM
+      (alternative api)
+      (sortOn snd [entry | entry@(key, _) <- apiVariantTypes api, key /= "TYPE_MAX"])
+  let constructor a =
+        unwords (alternativeConstructor a : maybe [] (\t -> ['!' : t]) (alternativePayload a))
+      match a =
+        unwords (alternativeConstructor a : maybe [] (const ["x"]) (alternativePayload a))
+  Right . unlines $
+    [ "{-# OPTIONS_GHC -Wno-unused-imports #-}",
+      "",
+      "-- | Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
+      "-- Do not edit.",
+      "module Godot.Variant",
+      "  ( Variant (..),",
+      "    withVariant,",
+      "    peekVariant,",
+      "    argVariant,",
+      "  )",
+      "where",
+      "",
+      "import Data.Int (Int64)",
+      "import Data.Word (Word8)",
+      "import Foreign.Marshal.Utils (fromBool, toBool)",
+      "import Foreign.Ptr (Ptr)",
+      "import Godot.Core",
+      "",
+      "-- | A value of any type of the engine.",
+      "data Variant",
+      "  = " ++ intercalate "\n  | " (map constructor alternatives),
+      "",
+      "-- | Builds the Variant of the engine, which lives until the action returns.",
+      "withVariant :: Context -> Variant -> (Ptr () -> IO r) -> IO r",
+      "withVariant ctx value action =",
+      "  case value of"
+    ]
+      ++ ["    " ++ match a ++ " -> " ++ alternativeWith a | a <- alternatives]
+      ++ [ "",
+           "-- | Reads a Variant of the engine, which stays owned by the caller.",
+           "peekVariant :: Context -> Ptr () -> IO Variant",
+           "peekVariant ctx variant = do",
+           "  number <- variantTypeOf ctx variant",
+           "  case number of"
+         ]
+      ++ ["    " ++ show (alternativeNumber a) ++ " -> " ++ alternativePeek a | a <- alternatives]
+      ++ [ "    _ -> ioError (userError (\"Unknown Variant type \" ++ show number))",
+           "",
+           "argVariant :: Context -> Variant -> Arg",
+           "argVariant ctx value = Arg (\\action -> withVariant ctx value action)"
+         ]

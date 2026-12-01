@@ -97,3 +97,56 @@ spec = do
     it "rejects an unknown member type" $
       renderTypes fixture {apiLayouts = [("Vector2", [Member "x" 0 "quad"])]}
         `shouldBe` Left "Unknown member type quad in Vector2"
+
+  describe "renderVariant" $ do
+    it "has a constructor for every type, in the order of their numbers" $
+      renderVariant variants
+        `shouldSatisfy` either
+          (const False)
+          ( isInfixOf
+              "data Variant\n  = VariantNil\n  | VariantBool !Bool\n  | VariantString !String\n  | VariantVector2 !Vector2\n  | VariantObject !Object\n  | VariantArray !GArray\n"
+          )
+
+    it "reads and writes each kind of value in its own way" $ do
+      let output = either error id (renderVariant variants)
+      mapM_
+        (\expected -> output `shouldSatisfy` isInfixOf expected)
+        [ "VariantNil -> withNilVariant ctx action",
+          "VariantBool x -> withStorableVariant ctx 1 (fromBool x :: Word8) action",
+          "VariantString x -> withStringVariant ctx x action",
+          "VariantVector2 x -> withStorableVariant ctx 5 x action",
+          "VariantObject x -> withObjectVariant ctx x action",
+          "VariantArray x -> withOpaqueVariant ctx x action",
+          "0 -> pure VariantNil",
+          "4 -> VariantString <$> peekStringVariant ctx variant",
+          "24 -> VariantObject <$> peekObjectVariant ctx variant",
+          "28 -> VariantArray <$> peekOpaqueVariant ctx variant"
+        ]
+
+    it "ignores the number of types" $
+      renderVariant variants `shouldSatisfy` either (const False) (not . isInfixOf "VariantMax")
+
+    it "rejects a type which is not a built-in one" $
+      renderVariant variants {apiVariantTypes = [("TYPE_QUAD", 1)]}
+        `shouldBe` Left "No built-in type for TYPE_QUAD"
+  where
+    variants =
+      fixture
+        { apiBuiltins =
+            [ Builtin "Nil" False,
+              Builtin "bool" False,
+              Builtin "String" True,
+              Builtin "Vector2" False,
+              Builtin "Array" True
+            ],
+          -- Deliberately out of order
+          apiVariantTypes =
+            [ ("TYPE_ARRAY", 28),
+              ("TYPE_NIL", 0),
+              ("TYPE_BOOL", 1),
+              ("TYPE_STRING", 4),
+              ("TYPE_VECTOR2", 5),
+              ("TYPE_OBJECT", 24),
+              ("TYPE_MAX", 39)
+            ]
+        }

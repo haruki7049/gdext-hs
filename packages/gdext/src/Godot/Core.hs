@@ -21,7 +21,7 @@ module Godot.Core
     adoptReference,
 
     -- * Arguments
-    Arg,
+    Arg (..),
     argInt,
     argFloat,
     argBool,
@@ -46,6 +46,22 @@ module Godot.Core
     callUtility,
     callUtilityReturning,
     printLine,
+
+    -- * Support for "Godot.Variant"
+    variantTypeOf,
+    withNilVariant,
+    withStorableVariant,
+    withStringVariant,
+    withStringNameVariant,
+    withNodePathVariant,
+    withObjectVariant,
+    withOpaqueVariant,
+    peekStorableVariant,
+    peekStringVariant,
+    peekStringNameVariant,
+    peekNodePathVariant,
+    peekObjectVariant,
+    peekOpaqueVariant,
   )
 where
 
@@ -152,11 +168,12 @@ adoptReference ctx pointer
 
 -- Variant types (GDExtensionVariantType) and their sizes ----------------------
 
-typeString, typeVector2, typeStringName, typeNodePath, typePackedVector2Array :: CInt
+typeString, typeVector2, typeStringName, typeNodePath, typeObject, typePackedVector2Array :: CInt
 typeString = 4
 typeVector2 = 5
 typeStringName = 21
 typeNodePath = 22
+typeObject = 24
 typePackedVector2Array = 35
 
 -- | Size of @String@, @StringName@ and @NodePath@.
@@ -192,14 +209,146 @@ peekString ctx string = do
     _ <- stringToUtf8Chars (interface ctx) string buffer bytes
     GHC.peekCStringLen utf8 (buffer, fromIntegral bytes)
 
-withVariant :: Context -> CInt -> Ptr () -> (Ptr () -> IO r) -> IO r
-withVariant ctx variantType value action =
+-- | A temporary value of a type which has a constructor from @String@, namely
+-- @StringName@ and @NodePath@.
+withFromString :: Context -> CInt -> String -> (Ptr () -> IO r) -> IO r
+withFromString ctx variantType text action =
+  withString ctx text $ \string ->
+    allocaBytes pointerSizedBuiltin $ \value ->
+      bracket_
+        -- Constructor 2 of both types takes a String.
+        (construct ctx variantType 2 value [string])
+        (destroy ctx variantType value)
+        (action value)
+
+-- | Reads a value through the constructor of @String@ with the given index.
+peekAsString :: Context -> Int -> Ptr () -> IO String
+peekAsString ctx constructor value =
+  allocaBytes pointerSizedBuiltin $ \string ->
+    bracket_
+      (construct ctx typeString constructor string [value])
+      (destroy ctx typeString string)
+      (peekString ctx string)
+
+withTypedVariant :: Context -> CInt -> Ptr () -> (Ptr () -> IO r) -> IO r
+withTypedVariant ctx variantType value action =
   allocaBytes variantSize $ \variant -> do
     fromType <- getVariantFromTypeConstructor (interface ctx) variantType
     bracket_
       (callVariantFromType fromType variant value)
       (variantDestroy (interface ctx) variant)
       (action variant)
+
+-- Variants --------------------------------------------------------------------
+
+-- The @with@ functions build a Variant which lives until the action returns. The
+-- @peek@ functions read a Variant of the matching type, without taking it over.
+
+-- | The number of the type of the value in @Variant.Type@.
+variantTypeOf :: Context -> Ptr () -> IO CInt
+variantTypeOf ctx = variantGetType (interface ctx)
+
+withNilVariant :: Context -> (Ptr () -> IO r) -> IO r
+withNilVariant ctx action =
+  allocaBytes variantSize $ \variant ->
+    bracket_
+      (variantNewNil (interface ctx) variant)
+      (variantDestroy (interface ctx) variant)
+      (action variant)
+
+-- | For the types which Haskell holds by value, given the type number.
+withStorableVariant :: (Storable a) => Context -> CInt -> a -> (Ptr () -> IO r) -> IO r
+withStorableVariant ctx variantType value action =
+  with value $ \pointer -> withTypedVariant ctx variantType (castPtr pointer) action
+
+withStringVariant :: Context -> String -> (Ptr () -> IO r) -> IO r
+withStringVariant ctx text action =
+  withString ctx text $ \string -> withTypedVariant ctx typeString string action
+
+-- | The @StringName@ is not cached, unlike the ones of 'stringName'.
+withStringNameVariant :: Context -> String -> (Ptr () -> IO r) -> IO r
+withStringNameVariant ctx text action =
+  withFromString ctx typeStringName text $ \name ->
+    withTypedVariant ctx typeStringName name action
+
+withNodePathVariant :: Context -> String -> (Ptr () -> IO r) -> IO r
+withNodePathVariant ctx text action =
+  withFromString ctx typeNodePath text $ \path ->
+    withTypedVariant ctx typeNodePath path action
+
+withObjectVariant :: Context -> Object -> (Ptr () -> IO r) -> IO r
+withObjectVariant ctx object@(Object pointer _) action =
+  withObject object $ \_ -> withStorableVariant ctx typeObject pointer action
+
+withOpaqueVariant :: forall a r. (Opaque a) => Context -> a -> (Ptr () -> IO r) -> IO r
+withOpaqueVariant ctx value action =
+  withHandle (opaqueHandle value) $ \pointer ->
+    withTypedVariant ctx (opaqueType (Proxy :: Proxy a)) pointer action
+
+-- | Copies the value of the Variant to uninitialized memory.
+fromVariant :: Context -> CInt -> Ptr () -> Ptr () -> IO ()
+fromVariant ctx variantType destination variant = do
+  constructor <- getVariantToTypeConstructor (interface ctx) variantType
+  callTypeFromVariant constructor destination variant
+
+peekStorableVariant :: (Storable a) => Context -> CInt -> Ptr () -> IO a
+peekStorableVariant ctx variantType variant =
+  alloca $ \result -> do
+    fromVariant ctx variantType (castPtr result) variant
+    peek result
+
+-- | Reads a value of a type which is converted to @String@, by way of the
+-- action which reads the temporary copy.
+peekTextVariant :: Context -> CInt -> (Ptr () -> IO String) -> Ptr () -> IO String
+peekTextVariant ctx variantType readCopy variant =
+  allocaBytes pointerSizedBuiltin $ \copy ->
+    bracket_
+      (fromVariant ctx variantType copy variant)
+      (destroy ctx variantType copy)
+      (readCopy copy)
+
+peekStringVariant :: Context -> Ptr () -> IO String
+peekStringVariant ctx = peekTextVariant ctx typeString (peekString ctx)
+
+peekStringNameVariant :: Context -> Ptr () -> IO String
+peekStringNameVariant ctx =
+  -- Constructor 2 is String(StringName).
+  peekTextVariant ctx typeStringName (peekAsString ctx 2)
+
+peekNodePathVariant :: Context -> Ptr () -> IO String
+peekNodePathVariant ctx =
+  -- Constructor 3 is String(NodePath).
+  peekTextVariant ctx typeNodePath (peekAsString ctx 3)
+
+-- | A freed object reads as a null one. For a @RefCounted@ object the result
+-- holds a reference of its own.
+peekObjectVariant :: Context -> Ptr () -> IO Object
+peekObjectVariant ctx variant = do
+  let api = interface ctx
+  -- The pointer stored in the Variant may be dangling, so look the object up.
+  instanceId <- variantGetObjectInstanceId api variant
+  pointer <- objectGetInstanceFromId api instanceId
+  if pointer == nullPtr
+    then pure (borrowedObject pointer)
+    else do
+      tag <- stringName ctx "RefCounted" >>= classdbGetClassTag api
+      counted <- objectCastTo api pointer tag
+      if counted == nullPtr
+        then pure (borrowedObject pointer)
+        else do
+          referenced <-
+            callMethodReturning ctx "RefCounted" "reference" 2240911060 (borrowedObject pointer) []
+          if toBool (referenced :: Word8)
+            then adoptReference ctx pointer
+            else pure (borrowedObject nullPtr)
+
+peekOpaqueVariant :: forall a. (Opaque a) => Context -> Ptr () -> IO a
+peekOpaqueVariant ctx variant = do
+  let variantType = opaqueType (Proxy :: Proxy a)
+  value <- mallocBytes (opaqueSize (Proxy :: Proxy a))
+  fromVariant ctx variantType value variant
+  opaqueFromHandle
+    <$> newHandle (handles ctx) value (destroy ctx variantType value >> free value)
 
 -- Arguments -------------------------------------------------------------------
 
@@ -242,22 +391,15 @@ argStringName :: Context -> String -> Arg
 argStringName ctx text = Arg (\action -> stringName ctx text >>= action)
 
 argNodePath :: Context -> String -> Arg
-argNodePath ctx text = Arg $ \action ->
-  withString ctx text $ \string ->
-    allocaBytes pointerSizedBuiltin $ \path ->
-      bracket_
-        -- Constructor 2 is NodePath(String).
-        (construct ctx typeNodePath 2 path [string])
-        (destroy ctx typeNodePath path)
-        (action path)
+argNodePath ctx text = Arg (withFromString ctx typeNodePath text)
 
 argVariantVector2 :: Context -> Vector2 -> Arg
 argVariantVector2 ctx value = Arg $ \action ->
-  with value $ \pointer -> withVariant ctx typeVector2 (castPtr pointer) action
+  with value $ \pointer -> withTypedVariant ctx typeVector2 (castPtr pointer) action
 
 argVariantString :: Context -> String -> Arg
 argVariantString ctx text = Arg $ \action ->
-  withString ctx text $ \string -> withVariant ctx typeString string action
+  withString ctx text $ \string -> withTypedVariant ctx typeString string action
 
 argPackedVector2Array :: Context -> [Vector2] -> Arg
 argPackedVector2Array ctx points = Arg $ \action ->

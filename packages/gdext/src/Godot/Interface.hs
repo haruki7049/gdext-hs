@@ -18,16 +18,18 @@ module Godot.Interface
     PtrBuiltinMethod,
     PtrUtilityFunction,
     VariantFromType,
+    TypeFromVariant,
     callConstructor,
     callDestructor,
     callBuiltinMethod,
     callUtilityFunction,
     callVariantFromType,
+    callTypeFromVariant,
   )
 where
 
 import Data.Int (Int32, Int64)
-import Data.Word (Word8)
+import Data.Word (Word64, Word8)
 import Foreign.C.String (CString, peekCString, withCString)
 import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, Ptr, castFunPtr, nullFunPtr)
@@ -59,6 +61,8 @@ type PtrUtilityFunction = Ptr () -> Ptr (Ptr ()) -> CInt -> IO ()
 
 type VariantFromType = Ptr () -> Ptr () -> IO ()
 
+type TypeFromVariant = Ptr () -> Ptr () -> IO ()
+
 data Interface = Interface
   { stringNameNewWithLatin1Chars :: Ptr () -> CString -> Word8 -> IO (),
     stringNewWithUtf8Chars :: Ptr () -> CString -> IO (),
@@ -69,6 +73,13 @@ data Interface = Interface
     variantGetPtrUtilityFunction :: Ptr () -> Int64 -> IO (FunPtr PtrUtilityFunction),
     getVariantFromTypeConstructor :: CInt -> IO (FunPtr VariantFromType),
     variantDestroy :: Ptr () -> IO (),
+    variantNewNil :: Ptr () -> IO (),
+    variantGetType :: Ptr () -> IO CInt,
+    getVariantToTypeConstructor :: CInt -> IO (FunPtr TypeFromVariant),
+    variantGetObjectInstanceId :: Ptr () -> IO Word64,
+    objectGetInstanceFromId :: Word64 -> IO (Ptr ()),
+    classdbGetClassTag :: Ptr () -> IO (Ptr ()),
+    objectCastTo :: Ptr () -> Ptr () -> IO (Ptr ()),
     packedVector2ArrayOperatorIndex :: Ptr () -> Int64 -> IO (Ptr ()),
     classdbGetMethodBind :: Ptr () -> Ptr () -> Int64 -> IO (Ptr ()),
     classdbConstructObject2 :: Ptr () -> IO (Ptr ()),
@@ -162,6 +173,24 @@ foreign import ccall "dynamic"
 foreign import ccall "dynamic"
   callVariantFromType :: FunPtr VariantFromType -> VariantFromType
 
+foreign import ccall "dynamic"
+  mkVariantGetType :: FunPtr (Ptr () -> IO CInt) -> Ptr () -> IO CInt
+
+foreign import ccall "dynamic"
+  mkGetTypeFromVariant :: FunPtr (CInt -> IO (FunPtr TypeFromVariant)) -> CInt -> IO (FunPtr TypeFromVariant)
+
+foreign import ccall "dynamic"
+  mkGetInstanceId :: FunPtr (Ptr () -> IO Word64) -> Ptr () -> IO Word64
+
+foreign import ccall "dynamic"
+  mkGetInstance :: FunPtr (Word64 -> IO (Ptr ())) -> Word64 -> IO (Ptr ())
+
+foreign import ccall "dynamic"
+  mkCastTo :: FunPtr (Ptr () -> Ptr () -> IO (Ptr ())) -> Ptr () -> Ptr () -> IO (Ptr ())
+
+foreign import ccall "dynamic"
+  callTypeFromVariant :: FunPtr TypeFromVariant -> TypeFromVariant
+
 loadInterface :: GetProcAddress -> IO Interface
 loadInterface getProcAddress =
   Interface
@@ -174,6 +203,13 @@ loadInterface getProcAddress =
     <*> load mkGetUtilityFunction "variant_get_ptr_utility_function"
     <*> load mkGetVariantFromType "get_variant_from_type_constructor"
     <*> load mkUnary "variant_destroy"
+    <*> load mkUnary "variant_new_nil"
+    <*> load mkVariantGetType "variant_get_type"
+    <*> load mkGetTypeFromVariant "get_variant_to_type_constructor"
+    <*> load mkGetInstanceId "variant_get_object_instance_id"
+    <*> load mkGetInstance "object_get_instance_from_id"
+    <*> load mkUnaryReturn "classdb_get_class_tag"
+    <*> load mkCastTo "object_cast_to"
     <*> load mkOperatorIndex "packed_vector2_array_operator_index"
     <*> load mkGetMethodBind "classdb_get_method_bind"
     <*> load mkUnaryReturn "classdb_construct_object2"
