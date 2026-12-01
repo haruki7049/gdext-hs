@@ -18,14 +18,15 @@ fixture =
           ("AABB", [Member "position" 0 "Vector2", Member "size" 8 "Vector2"])
         ],
       apiBuiltins =
-        [ Builtin "int" False,
-          Builtin "String" True,
-          Builtin "Vector2" False,
-          Builtin "AABB" False,
-          Builtin "RID" False,
-          Builtin "Array" True
+        [ emptyBuiltin "int" False,
+          emptyBuiltin "String" True,
+          emptyBuiltin "Vector2" False,
+          emptyBuiltin "AABB" False,
+          emptyBuiltin "RID" False,
+          emptyBuiltin "Array" True
         ],
-      apiVariantTypes = [("TYPE_NIL", 0), ("TYPE_ARRAY", 28)]
+      apiVariantTypes = [("TYPE_NIL", 0), ("TYPE_ARRAY", 28)],
+      apiOperators = []
     }
 
 render :: Api -> String
@@ -41,9 +42,11 @@ document =
              configuration "float_64" ["sizes" .= [named "Array" ["size" .= int 8]]]
            ],
       "builtin_class_member_offsets" .= [configuration "float_64" ["classes" .= ([] :: [Value])]],
-      "builtin_classes" .= [named "Array" ["has_destructor" .= True]],
+      "builtin_classes" .= [named "Array" ["has_destructor" .= True, "is_keyed" .= False]],
       "global_enums"
-        .= [named "Variant.Type" ["values" .= [named "TYPE_ARRAY" ["value" .= int 28]]]]
+        .= [ named "Variant.Type" ["values" .= [named "TYPE_ARRAY" ["value" .= int 28]]],
+             named "Variant.Operator" ["values" .= ([] :: [Value])]
+           ]
     ]
   where
     configuration name rest = object (("build_configuration" .= text name) : rest)
@@ -129,15 +132,59 @@ spec = do
     it "rejects a type which is not a built-in one" $
       renderVariant variants {apiVariantTypes = [("TYPE_QUAD", 1)]}
         `shouldBe` Left "No built-in type for TYPE_QUAD"
+
+  describe "renderBuiltins" $ do
+    it "renders one module for each letter, empty ones included" $ do
+      let modules = either error id (renderBuiltins functions)
+      length modules `shouldBe` 26
+      (modules !! 4) `shouldSatisfy` isInfixOf "module Godot.Builtin.E () where"
+
+    it "renders a method with the number of its type and its hash" $
+      moduleOf 'V'
+        `shouldSatisfy` isInfixOf
+          "vector2Length :: Context -> Vector2 -> IO Double\nvector2Length ctx self =\n  S.resultStorable (S.method ctx 5 \"length\" 11 (Just (C.argStorable self)) [])"
+
+    it "passes every argument of a variadic method as a Variant" $
+      moduleOf 'A'
+        `shouldSatisfy` isInfixOf "(map (V.argVariant ctx) ([V.VariantInt a0] ++ rest))"
+
+    it "constructs into an uninitialized destination" $
+      moduleOf 'A'
+        `shouldSatisfy` isInfixOf
+          "arrayNew ctx =\n  S.constructedOpaque ctx (S.constructor ctx 28 0 [])"
+
+    it "treats the operand Variant as nil" $
+      moduleOf 'V'
+        `shouldSatisfy` isInfixOf
+          "vector2OpEqNil ctx self =\n  S.resultBool (S.operator ctx 0 5 0 (C.argStorable self) (Just S.nilArg))"
+
+    it "generates only the operators with another kind of operand for primitive types" $ do
+      moduleOf 'I'
+        `shouldSatisfy` isInfixOf "intOpEqVector2 :: Context -> Int64 -> Vector2 -> IO Bool"
+      mapM_
+        (\unwanted -> moduleOf 'I' `shouldSatisfy` (not . isInfixOf unwanted))
+        ["intOpEqInt", "intOpEqNil", "intOpNeg", "intNew"]
+
+    it "copies a value which is changed, and changes an opaque one in place" $ do
+      moduleOf 'V'
+        `shouldSatisfy` isInfixOf
+          "vector2SetIndexed :: Context -> Vector2 -> Int64 -> Double -> IO Vector2"
+      moduleOf 'A'
+        `shouldSatisfy` isInfixOf
+          "arraySetIndexed :: Context -> GArray -> Int64 -> Int64 -> IO ()"
+
+    it "rejects two functions with the same name" $
+      renderBuiltins functions {apiBuiltins = apiBuiltins functions ++ apiBuiltins functions}
+        `shouldSatisfy` either (isInfixOf "Functions with the same name") (const False)
   where
     variants =
       fixture
         { apiBuiltins =
-            [ Builtin "Nil" False,
-              Builtin "bool" False,
-              Builtin "String" True,
-              Builtin "Vector2" False,
-              Builtin "Array" True
+            [ emptyBuiltin "Nil" False,
+              emptyBuiltin "bool" False,
+              emptyBuiltin "String" True,
+              emptyBuiltin "Vector2" False,
+              emptyBuiltin "Array" True
             ],
           -- Deliberately out of order
           apiVariantTypes =
@@ -149,4 +196,35 @@ spec = do
               ("TYPE_OBJECT", 24),
               ("TYPE_MAX", 39)
             ]
+        }
+
+    moduleOf letter =
+      either error id (renderBuiltins functions) !! (fromEnum letter - fromEnum 'A')
+
+    functions =
+      fixture
+        { apiBuiltins =
+            [ (emptyBuiltin "int" False)
+                { builtinConstructors = [Constructor 0 []],
+                  builtinOperators =
+                    [ Operator "unary-" Nothing "int",
+                      Operator "==" (Just "int") "bool",
+                      Operator "==" (Just "Variant") "bool",
+                      Operator "==" (Just "Vector2") "bool"
+                    ]
+                },
+              (emptyBuiltin "Vector2" False)
+                { builtinMethods = [Method "length" 11 [] (Just "float") False False],
+                  builtinOperators = [Operator "==" (Just "Variant") "bool"],
+                  builtinIndexed = Just "float"
+                },
+              (emptyBuiltin "Array" True)
+                { builtinMethods = [Method "call" 12 ["int"] Nothing False True],
+                  builtinConstructors = [Constructor 0 []],
+                  builtinIndexed = Just "int"
+                }
+            ],
+          apiVariantTypes =
+            [("TYPE_INT", 2), ("TYPE_VECTOR2", 5), ("TYPE_ARRAY", 28)],
+          apiOperators = [("OP_EQUAL", 0), ("OP_NEGATE", 10)]
         }

@@ -62,6 +62,18 @@ module Godot.Core
     peekNodePathVariant,
     peekObjectVariant,
     peekOpaqueVariant,
+
+    -- * Support for "Godot.Support"
+    argStorable,
+    argTemporaryStringName,
+    withArg,
+    withArgs,
+    callBuiltin,
+    construct,
+    destroy,
+    peekString,
+    peekAsString,
+    retainObject,
   )
 where
 
@@ -77,7 +89,7 @@ import Foreign.C.Types (CDouble (..), CInt)
 import Foreign.Marshal.Alloc (alloca, allocaBytes, free, mallocBytes)
 import Foreign.Marshal.Array (withArray0, withArrayLen)
 import Foreign.Marshal.Utils (fillBytes, fromBool, toBool, with)
-import Foreign.Ptr (Ptr, castPtr, nullPtr)
+import Foreign.Ptr (Ptr, castPtr, nullFunPtr, nullPtr)
 import Foreign.Storable (Storable (..))
 import qualified GHC.Foreign as GHC
 import GHC.IO.Encoding (utf8)
@@ -327,10 +339,15 @@ peekObjectVariant ctx variant = do
   let api = interface ctx
   -- The pointer stored in the Variant may be dangling, so look the object up.
   instanceId <- variantGetObjectInstanceId api variant
-  pointer <- objectGetInstanceFromId api instanceId
-  if pointer == nullPtr
-    then pure (borrowedObject pointer)
-    else do
+  objectGetInstanceFromId api instanceId >>= retainObject ctx
+
+-- | Takes a reference of its own if the object at the pointer, which has to be
+-- alive or null, is @RefCounted@.
+retainObject :: Context -> Ptr () -> IO Object
+retainObject ctx pointer
+  | pointer == nullPtr = pure (borrowedObject pointer)
+  | otherwise = do
+      let api = interface ctx
       tag <- stringName ctx "RefCounted" >>= classdbGetClassTag api
       counted <- objectCastTo api pointer tag
       if counted == nullPtr
@@ -389,6 +406,14 @@ argString ctx text = Arg (withString ctx text)
 
 argStringName :: Context -> String -> Arg
 argStringName ctx text = Arg (\action -> stringName ctx text >>= action)
+
+-- | A @StringName@ which is not cached, for arbitrary text.
+argTemporaryStringName :: Context -> String -> Arg
+argTemporaryStringName ctx text = Arg (withFromString ctx typeStringName text)
+
+-- | Gives access to the value of the argument.
+withArg :: Arg -> (Ptr () -> IO r) -> IO r
+withArg (Arg withPointer) = withPointer
 
 argNodePath :: Context -> String -> Arg
 argNodePath ctx text = Arg (withFromString ctx typeNodePath text)
@@ -500,6 +525,8 @@ callBuiltin ::
 callBuiltin ctx variantType method hash base arguments result = do
   methodPtr <- stringName ctx method
   function <- variantGetPtrBuiltinMethod (interface ctx) variantType methodPtr hash
+  when (function == nullFunPtr) $
+    ioError (userError ("Method not found: type " ++ show variantType ++ "." ++ method))
   withArgs arguments $ \array count ->
     callBuiltinMethod function base array result count
 

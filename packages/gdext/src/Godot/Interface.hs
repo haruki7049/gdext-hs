@@ -19,12 +19,18 @@ module Godot.Interface
     PtrUtilityFunction,
     VariantFromType,
     TypeFromVariant,
+    PtrBinary,
+    PtrMember,
+    PtrIndexed,
     callConstructor,
     callDestructor,
     callBuiltinMethod,
     callUtilityFunction,
     callVariantFromType,
     callTypeFromVariant,
+    callBinary,
+    callMember,
+    callIndexed,
   )
 where
 
@@ -63,6 +69,15 @@ type VariantFromType = Ptr () -> Ptr () -> IO ()
 
 type TypeFromVariant = Ptr () -> Ptr () -> IO ()
 
+-- | Operator evaluators, and the keyed getters and setters
+type PtrBinary = Ptr () -> Ptr () -> Ptr () -> IO ()
+
+-- | Member getters and setters
+type PtrMember = Ptr () -> Ptr () -> IO ()
+
+-- | Indexed getters and setters
+type PtrIndexed = Ptr () -> Int64 -> Ptr () -> IO ()
+
 data Interface = Interface
   { stringNameNewWithLatin1Chars :: Ptr () -> CString -> Word8 -> IO (),
     stringNewWithUtf8Chars :: Ptr () -> CString -> IO (),
@@ -80,6 +95,14 @@ data Interface = Interface
     objectGetInstanceFromId :: Word64 -> IO (Ptr ()),
     classdbGetClassTag :: Ptr () -> IO (Ptr ()),
     objectCastTo :: Ptr () -> Ptr () -> IO (Ptr ()),
+    variantGetPtrOperatorEvaluator :: CInt -> CInt -> CInt -> IO (FunPtr PtrBinary),
+    variantGetPtrGetter :: CInt -> Ptr () -> IO (FunPtr PtrMember),
+    variantGetPtrSetter :: CInt -> Ptr () -> IO (FunPtr PtrMember),
+    variantGetPtrIndexedGetter :: CInt -> IO (FunPtr PtrIndexed),
+    variantGetPtrIndexedSetter :: CInt -> IO (FunPtr PtrIndexed),
+    variantGetPtrKeyedGetter :: CInt -> IO (FunPtr PtrBinary),
+    variantGetPtrKeyedSetter :: CInt -> IO (FunPtr PtrBinary),
+    variantGetConstantValue :: CInt -> Ptr () -> Ptr () -> IO (),
     packedVector2ArrayOperatorIndex :: Ptr () -> Int64 -> IO (Ptr ()),
     classdbGetMethodBind :: Ptr () -> Ptr () -> Int64 -> IO (Ptr ()),
     classdbConstructObject2 :: Ptr () -> IO (Ptr ()),
@@ -191,6 +214,31 @@ foreign import ccall "dynamic"
 foreign import ccall "dynamic"
   callTypeFromVariant :: FunPtr TypeFromVariant -> TypeFromVariant
 
+foreign import ccall "dynamic"
+  mkGetOperator ::
+    FunPtr (CInt -> CInt -> CInt -> IO (FunPtr PtrBinary)) -> CInt -> CInt -> CInt -> IO (FunPtr PtrBinary)
+
+foreign import ccall "dynamic"
+  mkGetMember :: FunPtr (CInt -> Ptr () -> IO (FunPtr PtrMember)) -> CInt -> Ptr () -> IO (FunPtr PtrMember)
+
+foreign import ccall "dynamic"
+  mkGetIndexed :: FunPtr (CInt -> IO (FunPtr PtrIndexed)) -> CInt -> IO (FunPtr PtrIndexed)
+
+foreign import ccall "dynamic"
+  mkGetKeyed :: FunPtr (CInt -> IO (FunPtr PtrBinary)) -> CInt -> IO (FunPtr PtrBinary)
+
+foreign import ccall "dynamic"
+  mkGetConstant :: FunPtr (CInt -> Ptr () -> Ptr () -> IO ()) -> CInt -> Ptr () -> Ptr () -> IO ()
+
+foreign import ccall "dynamic"
+  callBinary :: FunPtr PtrBinary -> PtrBinary
+
+foreign import ccall "dynamic"
+  callMember :: FunPtr PtrMember -> PtrMember
+
+foreign import ccall "dynamic"
+  callIndexed :: FunPtr PtrIndexed -> PtrIndexed
+
 loadInterface :: GetProcAddress -> IO Interface
 loadInterface getProcAddress =
   Interface
@@ -210,6 +258,14 @@ loadInterface getProcAddress =
     <*> load mkGetInstance "object_get_instance_from_id"
     <*> load mkUnaryReturn "classdb_get_class_tag"
     <*> load mkCastTo "object_cast_to"
+    <*> load mkGetOperator "variant_get_ptr_operator_evaluator"
+    <*> load mkGetMember "variant_get_ptr_getter"
+    <*> load mkGetMember "variant_get_ptr_setter"
+    <*> load mkGetIndexed "variant_get_ptr_indexed_getter"
+    <*> load mkGetIndexed "variant_get_ptr_indexed_setter"
+    <*> load mkGetKeyed "variant_get_ptr_keyed_getter"
+    <*> load mkGetKeyed "variant_get_ptr_keyed_setter"
+    <*> load mkGetConstant "variant_get_constant_value"
     <*> load mkOperatorIndex "packed_vector2_array_operator_index"
     <*> load mkGetMethodBind "classdb_get_method_bind"
     <*> load mkUnaryReturn "classdb_construct_object2"
