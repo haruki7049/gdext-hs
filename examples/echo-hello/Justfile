@@ -1,4 +1,0 @@
-[working-directory: "haskell"]
-build:
-    stack build
-    cp {{shell("cd haskell; stack path --dist-dir")}}/build/echo-hello-plugin/libecho-hello-plugin.so ../godot/bin/linux/
