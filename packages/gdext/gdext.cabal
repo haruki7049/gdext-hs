@@ -2,7 +2,6 @@ cabal-version: 3.0
 name:          gdext
 version:       0.1.0.0
 license:       MIT
-license-file:  LICENSE
 author:        haruki7049
 maintainer:    tontonkirikiri@gmail.com
 build-type:    Simple
