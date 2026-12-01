@@ -1,11 +1,16 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
 
--- | The GDExtension interface functions used by this example, loaded through
+-- | The GDExtension interface functions used by this package, loaded through
 -- @p_get_proc_address@. The signatures follow @gdextension_interface.h@.
 module Godot.Interface
   ( Interface (..),
     GetProcAddress,
     loadInterface,
+    versionString,
+
+    -- * Initialization
+    LevelCallback,
+    fillInitialization,
 
     -- * Function pointers returned by the interface
     PtrConstructor,
@@ -23,11 +28,26 @@ where
 
 import Data.Int (Int32, Int64)
 import Data.Word (Word8)
-import Foreign.C.String (CString, withCString)
+import Foreign.C.String (CString, peekCString, withCString)
 import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, Ptr, castFunPtr, nullFunPtr)
 
 type GetProcAddress = FunPtr (CString -> IO (FunPtr ()))
+
+-- | @GDExtensionInitializeCallback@ and @GDExtensionDeinitializeCallback@
+type LevelCallback = Ptr () -> CInt -> IO ()
+
+-- | Fills @GDExtensionInitialization@. It takes the struct, the minimum
+-- initialization level and the two callbacks.
+foreign import ccall unsafe "hs_gd_fill_initialization"
+  fillInitialization :: Ptr () -> CInt -> FunPtr LevelCallback -> FunPtr LevelCallback -> IO ()
+
+foreign import ccall unsafe "hs_gd_version_string"
+  cVersionString :: FunPtr () -> IO CString
+
+-- | The version of the engine which loaded the extension.
+versionString :: Interface -> IO String
+versionString api = cVersionString (getGodotVersion2 api) >>= peekCString
 
 type PtrConstructor = Ptr () -> Ptr (Ptr ()) -> IO ()
 

@@ -7,9 +7,6 @@ where
 
 import Control.Monad (forM, forM_, when)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
-import Foreign.C.Types (CDouble (..))
-import Foreign.Ptr (Ptr, castPtr)
-import Foreign.Storable (peek, peekElemOff)
 import Game.Font (Cell (..))
 import qualified Game.Font as Font
 import Godot.Class
@@ -66,13 +63,6 @@ helloEcho ctx version =
           Virtual "_draw" $ \hello _ -> draw ctx hello
         ]
     }
-
--- | Reads the first argument of a virtual method as a @float@.
-peekDouble :: Ptr (Ptr ()) -> IO Double
-peekDouble arguments = do
-  first <- peekElemOff arguments 0
-  CDouble value <- peek (castPtr first)
-  pure value
 
 ready :: Context -> String -> Hello -> IO ()
 ready ctx version hello = do

@@ -5,11 +5,8 @@
 module Godot.Class
   ( ClassSpec (..),
     Virtual (..),
-    Registrar,
-    CreateInstance,
-    FreeInstance,
-    GetVirtual,
     registerClass,
+    peekDouble,
     guarded,
   )
 where
@@ -17,6 +14,7 @@ where
 import Control.Exception (SomeException, catch, displayException)
 import Control.Monad (forM, forM_, unless)
 import Data.Word (Word32, Word8)
+import Foreign.C.Types (CDouble (..))
 import Foreign.Ptr (FunPtr, Ptr, castPtr, freeHaskellFunPtr, nullFunPtr, nullPtr)
 import Foreign.StablePtr
   ( castPtrToStablePtr,
@@ -25,7 +23,7 @@ import Foreign.StablePtr
     freeStablePtr,
     newStablePtr,
   )
-import Foreign.Storable (peek)
+import Foreign.Storable (peek, peekElemOff)
 import Godot.Core
 import Godot.Interface
 import System.IO (hPutStrLn, stderr)
@@ -39,10 +37,19 @@ type CallVirtual = Ptr () -> Ptr (Ptr ()) -> Ptr () -> IO ()
 type GetVirtual = Ptr () -> Ptr () -> Word32 -> IO (FunPtr CallVirtual)
 
 -- | Fills @GDExtensionClassCreationInfo5@ and registers the class. It takes the
--- library, the class name, the parent class name and the callbacks. The struct
--- is built in C, against the generated header.
-type Registrar =
-  Ptr () -> Ptr () -> Ptr () -> FunPtr CreateInstance -> FunPtr FreeInstance -> FunPtr GetVirtual -> IO ()
+-- registration function of the interface, the library, the class name, the
+-- parent class name and the callbacks. The struct is built in C, against the
+-- generated header.
+foreign import ccall safe "hs_gd_register_class"
+  registerClassInC ::
+    FunPtr () ->
+    Ptr () ->
+    Ptr () ->
+    Ptr () ->
+    FunPtr CreateInstance ->
+    FunPtr FreeInstance ->
+    FunPtr GetVirtual ->
+    IO ()
 
 -- | A virtual method of the parent class, such as @_ready@.
 data Virtual s = Virtual
@@ -71,6 +78,13 @@ foreign import ccall "wrapper"
 foreign import ccall "wrapper"
   wrapGetVirtual :: GetVirtual -> IO (FunPtr GetVirtual)
 
+-- | Reads the first argument of a virtual method as a @float@.
+peekDouble :: Ptr (Ptr ()) -> IO Double
+peekDouble arguments = do
+  first <- peekElemOff arguments 0
+  CDouble value <- peek (castPtr first)
+  pure value
+
 -- | Keeps Haskell exceptions from escaping into the engine, which would abort
 -- the whole process.
 guarded :: String -> a -> IO a -> IO a
@@ -80,8 +94,8 @@ guarded label fallback action =
     pure fallback
 
 -- | Registers the class and returns the action that unregisters it.
-registerClass :: Context -> Registrar -> ClassSpec s -> IO (IO ())
-registerClass ctx registrar spec = do
+registerClass :: Context -> ClassSpec s -> IO (IO ())
+registerClass ctx spec = do
   let api = interface ctx
   name <- stringName ctx (className spec)
   parent <- stringName ctx (parentName spec)
@@ -120,7 +134,14 @@ registerClass ctx registrar spec = do
         callback : _ -> callback
         [] -> nullFunPtr
 
-  registrar (library ctx) name parent create destroyInstance getVirtual
+  registerClassInC
+    (classdbRegisterExtensionClass5 api)
+    (library ctx)
+    name
+    parent
+    create
+    destroyInstance
+    getVirtual
 
   pure $ do
     classdbUnregisterExtensionClass api (library ctx) name

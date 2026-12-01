@@ -9,8 +9,9 @@ the `HelloEcho` node, which is the main scene of the project:
 - rings and faded copies of the word spread behind it, like echoes
 - an echo message is printed every 1.5 seconds
 
-The bindings to the engine are written by hand, and cover only what the example
-calls. It does not use the `gdext` package yet.
+The bindings, the loading of the extension and the header generation come from the
+`gdext` package. The bindings to the engine API are written by hand, and cover
+only what this example calls.
 
 ## Development
 
@@ -51,18 +52,15 @@ Ship every file in `dist-game/` together, and start the game with
 | --- | --- |
 | `haskell/src/Game.hs` | The `HelloEcho` node |
 | `haskell/src/Game/Font.hs` | Bitmap letters of HELLO |
-| `haskell/src/Godot/Interface.hs` | GDExtension interface functions |
-| `haskell/src/Godot/Core.hs` | Built-in value types and the ways of calling in |
-| `haskell/src/Godot/Engine.hs` | Engine classes, singletons and utility functions |
-| `haskell/src/Godot/Class.hs` | Registration of extension classes |
-| `haskell/ffi/flib/` | Entry point of the extension |
-| `haskell/ffi/cbits/` | C entry point, C structs and start-up of the runtime |
-| `haskell/SetupHooks.hs` | Generates the GDExtension header from Godot |
+| `haskell/plugin/Extension.hs` | Entry point: the classes to register |
+| `haskell/SetupHooks.hs` | Lets Godot load the library from the build tree |
+| `../../packages/gdext/` | Bindings, loading of the extension, header generation |
 | `godot/` | Godot project |
 | `packaging/` | Container image and script behind `just dist` |
 
 ## Extending the bindings
 
 Method hashes, argument types and enum values come from `extension_api.json`,
-which the build writes next to the generated header under `dist-newstyle`. The
-memory layouts assume a 64-bit Godot with single-precision vectors.
+which the build of `gdext` writes next to the generated header under
+`dist-newstyle`. The memory layouts assume a 64-bit Godot with single-precision
+vectors.

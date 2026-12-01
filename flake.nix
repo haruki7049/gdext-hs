@@ -28,7 +28,6 @@
 
       perSystem =
         {
-          config,
           lib,
           pkgs,
           ...
@@ -39,8 +38,6 @@
             pkgs.nil # Nix LSP
             pkgs.just # Just task runner
           ];
-
-          GDEXT_FINAL_DRV = config.haskellProjects.default.outputs.packages.gdext.package;
         in
         {
           treefmt = {
@@ -69,6 +66,13 @@
           haskellProjects.default = {
             basePackages = pkgs.haskell.packages.ghc912;
 
+            # No package outputs: the build of gdext runs Godot, so the package is
+            # built in the development shell only.
+            autoWire = [
+              "checks"
+              "devShells"
+            ];
+
             devShell = {
               enable = true;
               hlsCheck.enable = true;
@@ -88,9 +92,6 @@
               };
             };
           };
-
-          # packages.gdext is defined via haskell-flake.
-          packages.default = GDEXT_FINAL_DRV;
         };
     };
 }

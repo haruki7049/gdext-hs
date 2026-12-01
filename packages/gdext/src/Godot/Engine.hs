@@ -1,4 +1,5 @@
--- | Hand-written bindings for the part of the engine API used by this example.
+-- | Hand-written bindings for the part of the engine API used by the
+-- @echo-hello@ example.
 -- Method hashes and enum values are taken from @extension_api.json@ of Godot
 -- 4.5.
 module Godot.Engine

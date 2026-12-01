@@ -1,24 +1,7 @@
-#include "HsFFI.h"
+/* Helpers for the Haskell modules: C knows the layout of the structs from the
+ * generated header. */
 #include "gdextension_interface.h"
-#include <stdio.h>
-
-static void flib_init() __attribute__((constructor));
-static void flib_init() {
-  static char *argv[] = {"libecho-hello-plugin.so", "+RTS", "-N", 0},
-              **argv_ = argv;
-  static int argc = sizeof(argv) / sizeof(argv[0]) - 1;
-  hs_init(&argc, &argv_);
-}
-
-static void flib_fini() __attribute__((destructor));
-static void flib_fini() { hs_exit(); }
-
-extern HsWord8
-haskellGDExtensionInit(GDExtensionInterfaceGetProcAddress p_get_proc_address,
-                       GDExtensionClassLibraryPtr p_library,
-                       GDExtensionInitialization *r_initialization);
-
-/* Helpers for FLib.hs: C knows the layout of the structs from the header. */
+#include <stddef.h>
 
 void hs_gd_fill_initialization(
     GDExtensionInitialization *r_initialization,
@@ -55,14 +38,4 @@ void hs_gd_register_class(
       .get_virtual_func = get_virtual,
   };
   register_class(p_library, class_name, parent_name, &info);
-}
-
-GDExtensionBool __attribute((visibility("default")))
-godot_haskell_entry(GDExtensionInterfaceGetProcAddress p_get_proc_address,
-                    GDExtensionClassLibraryPtr p_library,
-                    GDExtensionInitialization *r_initialization) {
-  printf("[C STUB] Godot engine called 'godot_haskell_entry'.\n");
-
-  return haskellGDExtensionInit(p_get_proc_address, p_library,
-                                r_initialization);
 }
