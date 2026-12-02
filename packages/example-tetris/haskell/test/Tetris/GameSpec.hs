@@ -216,6 +216,9 @@ spec = do
       taken again `shouldBe` 0
     it "does not start the same game again" $
       nextKinds 7 (restart fresh) `shouldNotBe` nextKinds 7 fresh
+    it "goes on with a soft drop which is held" $ do
+      softDrop (restart (setSoftDrop True fresh)) `shouldBe` True
+      softDrop (restart fresh) `shouldBe` False
   describe "pausing" $ do
     it "stops the time and the commands" $ do
       let paused = togglePause fresh

@@ -70,9 +70,10 @@ newGame seed = spawnNext Board.empty bag0 0 0 Nothing
   where
     bag0 = Bag.newBag seed
 
--- | A new game with the seed after the one of this game.
+-- | A new game with the seed after the one of this game. A soft drop which is
+-- held goes on, as the key is still down.
 restart :: Game -> Game
-restart = newGame . Bag.nextSeed . Bag.bagSeed . bag
+restart game = (newGame (Bag.nextSeed (Bag.bagSeed (bag game)))) {softDrop = softDrop game}
 
 -- | The kinds which come next.
 nextKinds :: Int -> Game -> [Kind]
