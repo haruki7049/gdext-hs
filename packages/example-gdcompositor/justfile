@@ -17,3 +17,11 @@ import: build
     mkdir -p ./godot/.godot
     echo 'res://gdcompositor.gdextension' > ./godot/.godot/extension_list.cfg
     godot --headless --path ./godot --import
+
+# Build a distributable Linux x86_64 game into ./dist-game
+[linux]
+dist:
+    podman build -t gdcompositor-dist ./packaging
+    rm -rf ./dist-game
+    mkdir ./dist-game
+    podman run --rm -v "{{justfile_directory()}}/../..:/repo:ro" -v "{{justfile_directory()}}/dist-game:/out" gdcompositor-dist
