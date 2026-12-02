@@ -1,0 +1,53 @@
+cabal-version: 3.14
+name:          gdcompositor
+version:       0.1.0.0
+license:       MIT
+author:        haruki7049
+maintainer:    tontonkirikiri@gmail.com
+build-type:    Simple
+
+common warnings
+  ghc-options: -Wall
+
+foreign-library gdcompositor-plugin
+  import:           warnings
+  type:             native-shared
+  hs-source-dirs:   plugin
+  default-language: Haskell2010
+  ghc-options:      -threaded
+  build-depends:
+    , base
+    , gdcompositor
+    , gdext
+
+  other-modules:    Extension
+
+library
+  import:           warnings
+  hs-source-dirs:   src
+  exposed-modules:
+    Compositor
+    Compositor.Keymap
+    Compositor.Pixels
+
+  build-depends:
+    , base
+    , containers
+    , gdext
+    , hswlroots
+
+  default-language: Haskell2010
+
+test-suite tests
+  import:             warnings
+  type:               exitcode-stdio-1.0
+  hs-source-dirs:     test
+  main-is:            Spec.hs
+  other-modules:      KeymapSpec
+  build-depends:
+    , base
+    , gdcompositor
+    , hspec
+
+  build-tool-depends: hspec-discover:hspec-discover
+  default-language:   Haskell2010

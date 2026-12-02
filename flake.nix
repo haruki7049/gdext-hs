@@ -37,6 +37,15 @@
             pkgs.godotPackages_4_5.godot # Godot
             pkgs.nil # Nix LSP
             pkgs.just # Just task runner
+            pkgs.pkg-config # Finds the C libraries behind hswlroots
+          ];
+
+          # C libraries of hswlroots
+          buildInputs = [
+            pkgs.wlroots
+            pkgs.wayland
+            pkgs.libxkbcommon
+            pkgs.pixman
           ];
         in
         {
@@ -88,7 +97,7 @@
               };
 
               mkShellArgs = {
-                inherit nativeBuildInputs;
+                inherit nativeBuildInputs buildInputs;
               };
             };
           };

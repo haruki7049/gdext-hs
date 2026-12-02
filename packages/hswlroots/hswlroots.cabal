@@ -1,0 +1,53 @@
+cabal-version:      3.14
+name:               hswlroots
+version:            0.1.0.0
+synopsis:           Haskell bindings to the wlroots Wayland compositor library
+license:            MIT
+author:             haruki7049
+maintainer:         tontonkirikiri@gmail.com
+build-type:         Simple
+extra-source-files:
+  cbits/*.h
+  README.md
+
+common warnings
+  ghc-options: -Wall
+
+library
+  import:            warnings
+  hs-source-dirs:    src
+  exposed-modules:
+    Wlroots.Compositor
+    Wlroots.Render
+    Wlroots.Seat
+    Wlroots.Wayland
+    Wlroots.XdgShell
+
+  build-depends:     base
+  c-sources:         cbits/hswlroots.c
+  include-dirs:      cbits
+
+  -- wlroots keeps its API unstable and refuses to be included without this.
+  cc-options:        -DWLR_USE_UNSTABLE -Wall -Wextra
+  pkgconfig-depends: pixman-1, wayland-server, wlroots-0.20, xkbcommon
+  default-language:  Haskell2010
+
+test-suite tests
+  import:             warnings
+  type:               exitcode-stdio-1.0
+  hs-source-dirs:     test
+  main-is:            Spec.hs
+  other-modules:
+    CompositorSpec
+    WaylandSpec
+
+  build-depends:
+    , base
+    , directory
+    , filepath
+    , hspec
+    , hswlroots
+    , unix
+
+  build-tool-depends: hspec-discover:hspec-discover
+  default-language:   Haskell2010

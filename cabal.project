@@ -1,3 +1,5 @@
 packages:
   ./packages/gdext
+  ./packages/hswlroots
+  ./packages/example-gdcompositor/haskell
   ./packages/example-echo-hello/haskell
