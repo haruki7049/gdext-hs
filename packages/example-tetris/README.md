@@ -51,6 +51,13 @@ The buttons are those of `JoyButton` in Godot, named by the Xbox layout.
 A stick counts as pushed from 0.5 of its range, and as let go below 0.35, so a
 stick resting at the edge does not flicker. Pushing the stick up does nothing.
 
+## Not implemented
+
+- T-spin detection and its bonus score.
+- Combo and back-to-back bonuses.
+- An animation for clearing lines: cleared rows disappear at once.
+- `just dist`, a distributable build (`example-echo-hello` has one).
+
 ## Development
 
 Enter the development shell with `nix develop` (or direnv) at the repository
