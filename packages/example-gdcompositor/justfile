@@ -1,0 +1,19 @@
+os := os() # It may be "linux", "macos", "windows"
+src := shell("cabal list-bin gdcompositor:gdcompositor-plugin")
+
+build:
+    cabal build all
+    cp {{src}} ./godot/bin/{{os}}
+
+# Run the compositor. Clients connect to the socket which it prints, for example
+# with WAYLAND_DISPLAY=wayland-1 foot
+run: build
+    godot --path ./godot
+
+# Import the project, which is required once after a fresh checkout.
+# Without the extension list, Godot crashes on the first import of a project
+# whose extension registers a class (godotengine/godot#111645).
+import: build
+    mkdir -p ./godot/.godot
+    echo 'res://gdcompositor.gdextension' > ./godot/.godot/extension_list.cfg
+    godot --headless --path ./godot --import
