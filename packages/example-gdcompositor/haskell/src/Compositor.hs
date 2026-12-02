@@ -45,6 +45,7 @@ import Godot.Classes.S (newSprite2D, sprite2DSetCentered, sprite2DSetTexture)
 import Godot.Core (Context, Object, Vector2 (..), borrowedObject)
 import Godot.Utility (gdPrint)
 import Godot.Variant (Variant (VariantString))
+import System.Mem (performMinorGC)
 import Wlroots.Compositor
 import Wlroots.Render
 import Wlroots.Seat
@@ -185,6 +186,12 @@ process node delta = do
         -- Lets the client draw its next frame
         surfaceSendFrameDone (windowSurface window)
     displayFlushClients (display w)
+    -- The pixels of every frame are held by values of the engine, which are only
+    -- released once the garbage collector has found that Haskell no longer
+    -- refers to them. The collector cannot see their size, so left alone it runs
+    -- too rarely, and the memory of the dead frames piles up (some 3.7 GB at
+    -- 1920x1080). A minor collection is cheap, because little lives in the heap.
+    performMinorGC
 
 -- Windows ---------------------------------------------------------------------
 

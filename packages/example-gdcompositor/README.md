@@ -84,3 +84,9 @@ here instead:
 - The argument of a virtual method such as `_input` is a pointer to the pointer
   to the object. `Compositor` reads it by hand, and wraps it with
   `borrowedObject`.
+- The values of the engine which Haskell no longer refers to are released only
+  after the garbage collector has found them, and it cannot see how large they
+  are. The pixels of one frame of a 1920x1080 window are 8 MB, so left alone
+  they piled up to about 3.7 GB. `_process` runs a minor collection every frame,
+  which keeps the memory at the level of an idle node (about 320 MB) at no
+  noticeable cost.
