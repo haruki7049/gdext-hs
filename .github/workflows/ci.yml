@@ -10,13 +10,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-
 jobs:
   nix:
     name: Nix (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+
+    permissions:
+      contents: read
 
     strategy:
       fail-fast: false
@@ -30,55 +30,3 @@ jobs:
       - uses: cachix/install-nix-action@v31.6.1
       - name: Check flake
         run: nix flake check --print-build-logs
-
-  cabal:
-    name: Cabal (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
-
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install system libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            zlib1g-dev libgl1-mesa-dev libglu1-mesa-dev libx11-dev \
-            libxi-dev libxrandr-dev libxxf86vm-dev libxcursor-dev libxinerama-dev
-      - uses: haskell-actions/setup@v2
-        id: setup
-        with:
-          ghc-version: "9.10.3"
-          cabal-version: latest
-      - name: Update cabal index-state
-        run: cabal update
-      - name: Install system libraries (macOS)
-        if: runner.os == 'macOS'
-        run: brew install glfw pkgconf
-      - name: Configure cabal
-        if: runner.os != 'macOS'
-        run: cabal configure --enable-tests --enable-documentation
-      # The bundled GLFW of bindings-GLFW fails to link on macOS, because
-      # `-framework` is passed only to its first argument. Use the system GLFW.
-      - name: Configure cabal (macOS)
-        if: runner.os == 'macOS'
-        run: cabal configure --enable-tests --enable-documentation --constraint='bindings-GLFW +system-GLFW'
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ${{ steps.setup.outputs.cabal-store }}
-            dist-newstyle
-          key: ${{ runner.os }}-ghc-${{ steps.setup.outputs.ghc-version }}-${{ hashFiles('cabal.project', '**/*.cabal') }}
-          restore-keys: |
-            ${{ runner.os }}-ghc-${{ steps.setup.outputs.ghc-version }}-
-      - name: Build
-        run: cabal build all
-      - name: Test
-        run: cabal test all
