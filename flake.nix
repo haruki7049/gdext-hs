@@ -38,6 +38,7 @@
             pkgs.nil # Nix LSP
             pkgs.just # Just task runner
             pkgs.pkg-config # Finds the C libraries behind hswlroots
+            pkgs.wayland-scanner # Generates the header of xdg_shell at build time
           ];
 
           # C libraries of hswlroots, and of the images which example-gdcompositor makes
@@ -45,6 +46,7 @@
           buildInputs = [
             pkgs.wlroots
             pkgs.wayland
+            pkgs.wayland-protocols # The XML of xdg_shell
             pkgs.libxkbcommon
             pkgs.pixman
             pkgs.vulkan-headers

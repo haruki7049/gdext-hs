@@ -92,14 +92,14 @@ The libraries are found with `pkg-config`: `wlroots-0.20`, `wayland-server`,
 `xkbcommon` and `pixman-1`. The development shell of this repository provides
 them.
 
-`cbits/xdg-shell-protocol.h` is generated, and wlroots expects the user of its
-headers to provide it. Regenerate it, for a new version of the protocol, with
-
-```sh
-wayland-scanner server-header \
-  "$(nix build --no-link --print-out-paths nixpkgs#wayland-protocols)/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml" \
-  cbits/xdg-shell-protocol.h
-```
+wlroots includes `xdg-shell-protocol.h` from its own headers and expects the user
+to provide it. The package has `build-type: Hooks`, and `SetupHooks.hs` generates
+the header before the library is built: it runs `wayland-scanner server-header`
+on `xdg-shell.xml`, which it finds in the data directory of `wayland-protocols`
+through `pkg-config`. The header goes to the autogen directory of the build, and
+is not kept in the repository. The hooks need `wayland-scanner` in `PATH` and
+`wayland-protocols` for `pkg-config`, which the development shell provides, and
+Cabal 3.18 (as for `gdext`).
 
 ## Tests
 

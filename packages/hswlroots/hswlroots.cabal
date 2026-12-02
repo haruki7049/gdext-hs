@@ -5,10 +5,19 @@ synopsis:           Haskell bindings to the wlroots Wayland compositor library
 license:            MIT
 author:             haruki7049
 maintainer:         tontonkirikiri@gmail.com
-build-type:         Simple
+build-type:         Hooks
 extra-source-files:
   cbits/*.h
   README.md
+
+custom-setup
+  setup-depends:
+    , base         >=4.18 && <5
+    , Cabal        >=3.18 && <3.19
+    , Cabal-hooks  >=3.18 && <3.19
+    , directory
+    , filepath
+    , process
 
 common warnings
   ghc-options: -Wall
@@ -25,6 +34,8 @@ library
     Wlroots.Wayland
     Wlroots.XdgShell
 
+  autogen-modules:   Wlroots.Generated
+  other-modules:     Wlroots.Generated
   build-depends:     base
   c-sources:         cbits/hswlroots.c
   include-dirs:      cbits
