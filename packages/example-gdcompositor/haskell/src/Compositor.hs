@@ -5,7 +5,8 @@
 -- game are handed to the window under them.
 --
 -- wlroots does the protocol; this module only connects it to Godot. The
--- compositor has no outputs and no decorations: a window shows what the client
+-- compositor has no decorations, and its only output draws nothing, being there
+-- to tell the clients the size of the game: a window shows what the client
 -- draws, at the place where it was mapped.
 module Compositor
   ( gdCompositor,

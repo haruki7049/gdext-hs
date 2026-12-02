@@ -77,18 +77,19 @@ them.
 | --------------------------- | ------------------------------------------------------------------ |
 | `haskell/src/Compositor.hs` | The node: the windows, the input, and one pass per frame |
 | `haskell/src/Compositor/Present.hs` | The images of a window, and when they may be freed |
-| `haskell/src/Compositor/Vulkan.hs` | The images in Vulkan, through `cbits/gdvk.c` |
+| `haskell/src/Compositor/Vulkan.hs` | The images in Vulkan, through `haskell/cbits/gdvk.c` |
 | `haskell/src/Compositor/Visibility.hs` | Which windows can be seen |
 | `haskell/src/Compositor/Keymap.hs` | The keys of Godot as the key codes of Linux |
 | `haskell/plugin/Extension.hs` | Entry point: the classes to register |
-| `../hswlroots/` | The bindings to wlroots |
+| `haskell/test/` | Tests of the keymap and of the visibility |
+| `../hswlroots/` | The bindings to wlroots (the protocol, the buffers, the seat, the output) |
 
 The compositor has no renderer of wlroots, so the buffers of the clients stay as
 they are. Every frame, `_process` dispatches the event loop of Wayland, so the
 listeners of `hswlroots` run: a new window, a commit, the window going away. A
 commit notes which box the client has damaged, and holds the buffer.
 
-Every window has a ring of four images in memory which the CPU can write and the
+Every window has a ring of three images in memory which the CPU can write and the
 GPU can sample. A dirty window has its damaged box copied from the buffer into the
 next image of the ring, and that image becomes the texture of its `Sprite2D`
 (through `texture_create_from_extension` and a `Texture2DRD`). Nothing of the
@@ -124,8 +125,39 @@ slow to copy is copied less often, so that it costs a quarter of a frame at most
 Setting `GDCOMPOSITOR_DMABUF=copy` makes every DMA-BUF be copied, to find out
 whether the import is at fault.
 
+The node also makes an output of the headless backend of wlroots, as large as the
+viewport, and resizes it when the viewport changes. Nothing is drawn on it; it
+only gives the clients a `wl_output`.
+
 `_input` turns the events of Godot into the calls on the seat of wlroots, and
+flushes the clients at once, so that an event does not wait for the next frame.
 `_exit_tree` stops everything before the scene is freed.
+
+## Performance
+
+Measured on an AMD Radeon RX 6700 XT (RADV) with a 60 Hz monitor, with test
+clients which redraw the whole window every frame:
+
+| Clients | Godot | CPU | GPU |
+| ---------------------------------- | ------ | ---- | --- |
+| none | 60 fps | 1% | 1% |
+| one 4K window, shared memory | 60 fps | 15% | 5% |
+| one 4K window, DMA-BUF | 60 fps | 2% | 4% |
+| three 4K windows, shared memory | 60 fps | 59% | 10% |
+| three 4K windows, DMA-BUF | 60 fps | 2% | 9% |
+
+A client with three or more buffers draws at 60 fps, and one with two at 30 fps
+(see above). Every window of 4K costs about 80 to 100 MB in shared memory and
+15 to 30 MB as DMA-BUFs. Not measured: other GPUs, monitors faster than 60 Hz,
+the delay between an input and the screen, and long runs of real applications.
+The applications tried are alacritty and foot, which work, and Firefox, which does
+not (see above).
+
+## Tests
+
+`cabal test gdcompositor:test:tests` runs the tests of the keymap and of the
+visibility. The rest needs a GPU and a Wayland client, and was checked by running
+the project with clients of Mesa, foot and alacritty.
 
 ## Notes on `gdext`
 
