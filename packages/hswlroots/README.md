@@ -4,18 +4,22 @@ Haskell bindings to [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots)
 0.20, the library for building Wayland compositors.
 
 The bindings cover what a compositor needs to show the windows of clients and to
-feed input to them, without any outputs or devices of its own. That is the case
-of a compositor embedded in another program, such as a game.
+feed input to them, without any display or input devices of its own. That is the
+case of a compositor embedded in another program, such as a game: it shows the
+buffers of the clients itself, so it has no renderer of wlroots, and its only
+output is a virtual one which tells the clients how large the screen is.
 
 | Module | Covers |
 | ------------------- | ------------------------------------------------------------------------- |
 | `Wlroots.Wayland` | The display, its event loop and sockets, and listeners on signals |
-| `Wlroots.Render` | The pixman renderer, which draws with the CPU |
+| `Wlroots.Render` | The pixman renderer, which draws with the CPU (not needed without a renderer) |
 | `Wlroots.Compositor`| `wl_compositor`, `wl_subcompositor`, `wl_data_device_manager`, surfaces |
 | `Wlroots.XdgShell` | `xdg_shell` and its toplevel windows |
 | `Wlroots.Seat` | The seat, the pointer and a keyboard which the compositor itself drives |
+| `Wlroots.Buffer` | The buffers of the clients: shared memory (copying of pixels and of the damaged box), DMA-BUFs (file descriptors, planes, fences, copying), and locking |
+| `Wlroots.Output` | The headless backend, and a virtual output which gives the clients a `wl_output` |
 
-Everything else of wlroots (backends, outputs, the scene graph and the other
+Everything else of wlroots (the other backends, the scene graph, and the other
 protocols) is not bound yet.
 
 ## Using it
@@ -39,6 +43,22 @@ _ <- eventLoopDispatch loop 0
 displayFlushClients display
 ```
 
+A compositor without a renderer takes the buffers of its clients itself:
+
+```haskell
+display <- displayCreate
+_ <- compositorCreate display 6 nullPtr
+shm <- shmCreate display             -- clients which draw in memory
+dmabuf <- linuxDmabufCreate display dev -- clients which draw with a GPU
+backend <- headlessBackendCreate display
+_ <- backendStart backend
+Just output <- outputCreate backend display 1280 720
+```
+
+In the listener for the commit of a surface, `surfaceBuffer` gives the buffer. It
+is valid only during that signal, so lock it with `bufferLock` to keep it, and
+release it with `bufferUnlock` when it has been replaced and is no longer read.
+
 ## Design
 
 - A pointer to a struct of wlroots is a plain `Ptr`. Haskell does not own any
@@ -52,6 +72,12 @@ displayFlushClients display
   glue, access to the fields of structs, and a keyboard whose keys the
   compositor feeds in. Functions of wlroots which only take plain arguments are
   imported directly.
+- A DMA-BUF is described by `bufferDmabuf` and is never copied by the bindings:
+  the program imports the file descriptors into its own GPU. `dmabufReady`
+  tells whether the GPU of the client has finished with it, and
+  `dmabufCopyBgra` is a slow copy through the CPU for when an import is not
+  possible.
+- Destroy the backend with `backendDestroy` before the display.
 - wlroots is not thread safe. Use one thread, and call from it everything on the
   same display.
 - Its API is unstable, so the package is bound to one version. It is compiled
@@ -77,5 +103,7 @@ wayland-scanner server-header \
 
 ## Tests
 
-`cabal test hswlroots:test:tests` tests the listeners, and starts and stops a
-whole compositor without clients.
+`cabal test hswlroots:test:tests` tests the listeners, the copying of shared memory
+and of DMA-BUF buffers (made by a small C helper in `test/cbits`), and starts and
+stops whole compositors, with and without a renderer, and with a virtual output,
+without clients.
