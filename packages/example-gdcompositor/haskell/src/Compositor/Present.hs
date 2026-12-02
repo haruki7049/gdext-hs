@@ -67,10 +67,19 @@ newPresenter :: Context -> Object -> IO Presenter
 newPresenter ctx rd = Presenter ctx rd <$> newIORef 0 <*> newIORef []
 
 -- | The frames which Godot may still be drawing with an image, after it has been
--- given up. Godot keeps a few frames in flight, and frees its own textures with a
--- delay as well.
-framesInFlight :: Int
-framesInFlight = 8
+-- given up. Godot keeps two frames in flight, and frees its own textures with a
+-- delay as well. Freeing an image which the GPU still uses can crash, so this is
+-- generous.
+imageFrames :: Int
+imageFrames = 8
+
+-- | The frames after which the GPU is done with a buffer which a newer one has
+-- replaced: Godot keeps two frames in flight, and the buffer was last read by the
+-- frame before the one which switched. A client has only a few buffers, so
+-- holding one longer than needed slows the client down: with three buffers and a
+-- hold of eight frames, a client could draw at one third of the rate of Godot.
+bufferFrames :: Int
+bufferFrames = 2
 
 -- | Call it once per frame: frees what has been given up long enough ago.
 advanceFrame :: Presenter -> IO ()
@@ -80,11 +89,11 @@ advanceFrame presenter = do
     let (ready, later) = partition ((<= now) . fst) entries in (later, map snd ready)
   sequence_ due
 
--- | Runs the action once the frames which may still use the thing are over.
-bury :: Presenter -> IO () -> IO ()
-bury presenter action = do
+-- | Runs the action after the given number of frames.
+bury :: Presenter -> Int -> IO () -> IO ()
+bury presenter frames action = do
   now <- readIORef (frame presenter)
-  modifyIORef' (graveyard presenter) ((now + framesInFlight, action) :)
+  modifyIORef' (graveyard presenter) ((now + frames, action) :)
 
 -- | Frees everything which was given up, whatever the frame. Waits for the GPU
 -- first.
@@ -184,7 +193,7 @@ newRing presenter width height = go ringLength []
 giveUp :: Presenter -> Slot -> IO ()
 giveUp presenter slot = do
   renderingDeviceFreeRid (context presenter) (device presenter) (slotTexture slot)
-  bury presenter (destroyImage (slotImage slot))
+  bury presenter imageFrames (destroyImage (slotImage slot))
 
 -- | Gives the images up. Godot may be drawing with them for a few frames more.
 destroyRing :: Presenter -> Ring -> IO ()
@@ -267,9 +276,9 @@ importBuffer presenter attributes =
 freeImported :: Presenter -> Imported -> IO ()
 freeImported presenter imported = do
   renderingDeviceFreeRid (context presenter) (device presenter) (importedTexture imported)
-  bury presenter (destroyImage (importedImage imported))
+  bury presenter imageFrames (destroyImage (importedImage imported))
 
 -- | Lets go of the lock on a buffer once the frames which may still read it are
 -- over.
 unlockLater :: Presenter -> Ptr Buffer -> IO ()
-unlockLater presenter buffer = bury presenter (bufferUnlock buffer)
+unlockLater presenter buffer = bury presenter bufferFrames (bufferUnlock buffer)

@@ -250,8 +250,10 @@ process node delta = do
         upload w window
         -- Lets the client draw its next frame
         surfaceSendFrameDone (windowSurface window)
-    displayFlushClients (display w)
+    -- Frees what is due first, so that the clients hear of the buffers which are
+    -- released now in the same flush
     advanceFrame (presenter w)
+    displayFlushClients (display w)
 
 -- Windows ---------------------------------------------------------------------
 
@@ -301,9 +303,12 @@ onMap w window = do
   let ctx = context w
   sprite <- newSprite2D ctx
   sprite2DSetCentered ctx sprite False
-  -- Windows start at a place which depends on how many there were before
-  count <- length <$> readIORef (windows w)
-  let offset = fromIntegral (40 + 36 * ((count - 1) `mod` 8)) :: Float
+  -- Windows start at a place which depends on how many are shown already, not on
+  -- how many exist: clients which start together would all get the same place,
+  -- and the ones behind the first would be hidden entirely
+  others <- readIORef (windows w)
+  shown <- filterM' (\other -> isJust <$> readIORef (windowSprite other)) others
+  let offset = fromIntegral (40 + 36 * (length shown `mod` 8)) :: Float
   node2DSetPosition ctx sprite (Vector2 offset offset)
   nodeAddChild ctx (parent w) sprite False 0
   writeIORef (windowSprite window) (Just sprite)

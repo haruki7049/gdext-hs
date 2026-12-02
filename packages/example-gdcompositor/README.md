@@ -98,11 +98,14 @@ of Godot, and imports each buffer of the client once as a Vulkan image on that
 device. It shows the image directly, and keeps the buffer locked while the GPU may
 read it. A format without alpha is shown through a small shader, because its
 unused byte says nothing. Godot enables no extension for DMA-BUFs, so the import
-relies on the driver accepting it anyway. This code has only run with the
-software renderer (llvmpipe), against buffers made from memory. A separate test
-showed the driver of an AMD GPU (RADV) accepting a linear import, and the other
-drivers are untried, as is the synchronization with a client which is still
-drawing on a GPU.
+relies on the driver accepting it anyway. It has run on an AMD GPU (RADV, Radeon
+RX 6700 XT) with clients which draw with the GPU (an OpenGL ES one and a Vulkan
+one) and with buffers made from memory, and with the software renderer
+(llvmpipe). Other drivers are untried. Nothing waits for a client which is still
+drawing on the GPU: the AMD driver orders the reads and the writes itself, and
+that is not guaranteed elsewhere. The compositor holds a replaced buffer for two
+frames, which is how many frames Godot keeps in flight; holding it longer slows a
+client which has only three buffers.
 
 `_input` turns the events of Godot into the calls on the seat of wlroots, and
 `_exit_tree` stops everything before the scene is freed.
