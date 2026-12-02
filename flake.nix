@@ -118,7 +118,6 @@
 
             devShell = {
               enable = true;
-              hlsCheck.enable = true;
               hoogle = true;
 
               # `setup-depends` of the build-type: Hooks packages
