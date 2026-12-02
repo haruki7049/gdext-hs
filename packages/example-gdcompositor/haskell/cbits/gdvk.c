@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
@@ -69,17 +70,30 @@ int gdvk_init(void *instance_handle, void *physical_handle, void *device_handle)
   return 0;
 }
 
-// The number of the DRM device (@dev_t@) which the GPU of Godot is on, or 0 if
-// it is not on one.
+// The first render node of the system, for a device which is not on a DRM device
+// (software rendering). Clients may allocate on any device then.
+static uint64_t first_render_node(void) {
+  char path[32];
+  for (int i = 128; i < 192; i++) {
+    snprintf(path, sizeof path, "/dev/dri/renderD%d", i);
+    struct stat status;
+    if (stat(path, &status) == 0 && S_ISCHR(status.st_mode))
+      return status.st_rdev;
+  }
+  return 0;
+}
+
+// The number of the DRM device (@dev_t@) which the GPU of Godot is on. If it is
+// not on one, the first render node there is, or 0 if there is none.
 uint64_t gdvk_render_node(void) {
   if (!get_properties2)
-    return 0;
+    return first_render_node();
   VkPhysicalDeviceDrmPropertiesEXT drm = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
   VkPhysicalDeviceProperties2 properties = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
                                             .pNext = &drm};
   get_properties2(physical, &properties);
   if (!drm.hasRender)
-    return 0;
+    return first_render_node();
   return makedev((unsigned)drm.renderMajor, (unsigned)drm.renderMinor);
 }
 

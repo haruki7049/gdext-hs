@@ -36,6 +36,9 @@ Wayland session which runs Godot itself has taken `wayland-0`.
   stacked. A client decorates its own windows.
 - Gives the focus to the window you click, and brings it to the front. The focus
   goes to the window below when a window closes.
+- Takes the pixels of a client in shared memory, and the DMA-BUFs of a client
+  which draws with the GPU. A DMA-BUF is not copied: the GPU of Godot reads the
+  memory of the client.
 - Hands the pointer, the buttons, the wheel and the keys to the clients. The keys
   are the physical ones, and the keymap is the default one (US).
 - Lets the clients draw their next frame once per frame of the game, except for
@@ -51,8 +54,10 @@ Wayland session which runs Godot itself has taken `wayland-0`.
 - Alpha: the pixels are handed to Godot as they are, although Wayland uses
   premultiplied alpha, so soft edges of translucent windows come out slightly
   wrong.
-- Buffers in GPU memory (DMA-BUF) are not accepted yet, so a client which draws
-  with the GPU has to hand over its pixels in shared memory.
+- Buffers of any layout but the linear one, and of more than one plane. Only
+  the linear layout is offered to the clients, so a client which draws with the
+  GPU allocates its buffers that way, which can be slower for it than the layout
+  its GPU prefers.
 - X11 clients, which need a bridge such as xwayland-satellite.
 
 ## Requirements
@@ -86,6 +91,18 @@ next image of the ring, and that image becomes the texture of its `Sprite2D`
 size of a frame is allocated in Haskell or in Godot, and a window of which a
 corner changes costs a corner. The images are freed some frames after they have
 been given up, when Godot cannot be using them any more.
+
+A client which draws with the GPU hands over DMA-BUFs instead. The compositor
+offers the linear layout of ARGB8888 and XRGB8888 on the render node of the GPU
+of Godot, and imports each buffer of the client once as a Vulkan image on that
+device. It shows the image directly, and keeps the buffer locked while the GPU may
+read it. A format without alpha is shown through a small shader, because its
+unused byte says nothing. Godot enables no extension for DMA-BUFs, so the import
+relies on the driver accepting it anyway. This code has only run with the
+software renderer (llvmpipe), against buffers made from memory. A separate test
+showed the driver of an AMD GPU (RADV) accepting a linear import, and the other
+drivers are untried, as is the synchronization with a client which is still
+drawing on a GPU.
 
 `_input` turns the events of Godot into the calls on the seat of wlroots, and
 `_exit_tree` stops everything before the scene is freed.

@@ -23,6 +23,12 @@ module Compositor.Present
     destroyRing,
     addDamage,
     writeRing,
+
+    -- * DMA-BUFs
+    Imported (..),
+    importBuffer,
+    freeImported,
+    unlockLater,
   )
 where
 
@@ -30,6 +36,7 @@ import Compositor.Vulkan
 import Control.Monad (forM_)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (partition)
+import Data.Word (Word32)
 import Foreign.Ptr (Ptr)
 import Godot.Classes.R
   ( renderingDeviceFreeRid,
@@ -37,7 +44,14 @@ import Godot.Classes.R
   )
 import Godot.Core (Context, Object, RID (..))
 import System.IO (hPutStrLn, stderr)
-import Wlroots.Buffer (Box (..), Buffer, bufferCopyBgra)
+import Wlroots.Buffer
+  ( Box (..),
+    Buffer,
+    Dmabuf (..),
+    Plane (..),
+    bufferCopyBgra,
+    bufferUnlock,
+  )
 
 -- | What is needed to hand images to Godot.
 data Presenter = Presenter
@@ -211,3 +225,51 @@ writeRing ring buffer = do
           writeIORef (ringPending ring) (zipWith (\i p -> if i == index then Clean else p) [0 ..] pending)
           writeIORef (ringNext ring) ((index + 1) `mod` ringLength)
           pure (Just (slotTexture slot))
+
+-- DMA-BUFs --------------------------------------------------------------------
+
+-- | A DMA-BUF of a client which has been made an image of the GPU. Nothing is
+-- copied: the client and Godot use the same memory.
+data Imported = Imported
+  { importedImage :: Image,
+    -- | The texture of Godot made of the image
+    importedTexture :: RID,
+    -- | Whether the format has no alpha, so that the unused byte must be ignored
+    importedOpaque :: Bool
+  }
+
+-- | The FourCC codes of ARGB8888 and XRGB8888
+argb8888, xrgb8888 :: Word32
+argb8888 = 0x34325241
+xrgb8888 = 0x34325258
+
+-- | Imports the DMA-BUF. Only the linear layout in one plane is shown, which is
+-- what the compositor offers to the clients. For a format without alpha the
+-- caller has to show the image opaque, whatever its unused byte holds.
+importBuffer :: Presenter -> Dmabuf -> IO (Either String Imported)
+importBuffer presenter attributes =
+  case dmabufPlanes attributes of
+    [Plane fd offset stride]
+      | dmabufModifier attributes == 0 && dmabufFormat attributes `elem` [argb8888, xrgb8888] -> do
+          imported <- importDmabuf fd (dmabufWidth attributes) (dmabufHeight attributes) stride offset
+          case imported of
+            Left code -> pure (Left ("the DMA-BUF could not be imported (code " ++ show code ++ ")"))
+            Right image -> do
+              texture <- makeTexture presenter image (dmabufHeight attributes)
+              case texture of
+                Nothing -> do
+                  destroyImage image
+                  pure (Left "Godot would not make a texture of the DMA-BUF")
+                Just rid -> pure (Right (Imported image rid (dmabufFormat attributes == xrgb8888)))
+    _ -> pure (Left "only linear DMA-BUFs of one plane are shown")
+
+-- | Gives the image up. Godot may be drawing with it for a few frames more.
+freeImported :: Presenter -> Imported -> IO ()
+freeImported presenter imported = do
+  renderingDeviceFreeRid (context presenter) (device presenter) (importedTexture imported)
+  bury presenter (destroyImage (importedImage imported))
+
+-- | Lets go of the lock on a buffer once the frames which may still read it are
+-- over.
+unlockLater :: Presenter -> Ptr Buffer -> IO ()
+unlockLater presenter buffer = bury presenter (bufferUnlock buffer)

@@ -15,17 +15,17 @@ where
 import Compositor.Keymap (evdevButton, evdevKey)
 import Compositor.Present
 import Compositor.Visibility (Rect (..), seen)
-import Compositor.Vulkan (initVulkan)
+import Compositor.Vulkan (initVulkan, renderNode)
 import Control.Monad (forM, forM_, unless, when)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (find, partition)
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Word (Word32)
 import Foreign.Ptr (Ptr, castPtr, intPtrToPtr, nullPtr)
 import Foreign.Storable (peek, peekElemOff)
 import Godot.Class (ClassSpec (..), Virtual (Virtual), peekDouble)
-import Godot.Classes.C (canvasItemGetViewportRect, canvasItemSetZIndex)
+import Godot.Classes.C (canvasItemGetViewportRect, canvasItemSetMaterial, canvasItemSetZIndex)
 import Godot.Classes.I
   ( inputEventIsEcho,
     inputEventIsPressed,
@@ -45,7 +45,17 @@ import Godot.Classes.R
     renderingServerGetRenderingDevice,
     renderingServerSingleton,
   )
-import Godot.Classes.S (newSprite2D, sprite2DSetCentered, sprite2DSetTexture)
+import Godot.Classes.S
+  ( newShader,
+    newShaderMaterial,
+    newSprite2D,
+    shaderMaterialSetShader,
+    shaderSetCode,
+    sprite2DSetCentered,
+    sprite2DSetRegionEnabled,
+    sprite2DSetRegionRect,
+    sprite2DSetTexture,
+  )
 import Godot.Classes.T (newTexture2DRD, texture2DRDSetTextureRdRid)
 import Godot.Core (Context, Object (..), RID (..), Rect2 (..), Vector2 (..), borrowedObject)
 import Godot.Utility (gdPrint)
@@ -58,10 +68,13 @@ import Wlroots.XdgShell
 
 -- State -----------------------------------------------------------------------
 
--- | What shows a window: the texture of its sprite, and the images behind it.
+-- | What shows a window: the texture of its sprite, the size in pixels of what it
+-- shows, and, for a client which draws in shared memory, the images behind it.
+-- A client which hands over DMA-BUFs has no ring: its memory is the image.
 data View = View
   { viewTexture :: Object,
-    viewRing :: Ring
+    viewSize :: (Int, Int),
+    viewRing :: Maybe Ring
   }
 
 -- | A window of a client.
@@ -75,6 +88,14 @@ data Window = Window
     -- | The latest buffer of the client, held until it has been copied. wlroots
     -- lets go of it by itself right after the commit.
     windowBuffer :: IORef (Maybe (Ptr Buffer)),
+    -- | The DMA-BUF which the GPU reads now, kept locked until a newer one takes its
+    -- place and the frames which may still read it are over
+    windowShown :: IORef (Maybe (Ptr Buffer)),
+    -- | The DMA-BUFs of the client which have been made images, by buffer. A client
+    -- hands over the same few buffers again and again.
+    windowImports :: IORef [(Ptr Buffer, Imported, Listener)],
+    -- | Whether the sprite has the material which makes it opaque
+    windowOpaque :: IORef Bool,
     -- | Whether the client has committed something which is not shown yet
     windowDirty :: IORef Bool,
     windowListeners :: IORef [Listener]
@@ -90,6 +111,8 @@ data World = World
     seat :: Ptr Seat,
     keyboard :: Ptr Keyboard,
     shellListener :: IORef (Maybe Listener),
+    -- | The material which makes a sprite opaque, made when it is first needed
+    opaqueMaterial :: IORef (Maybe Object),
     -- | The windows in the order they are stacked, the front one last
     windows :: IORef [Window],
     nextId :: IORef Int,
@@ -162,6 +185,11 @@ start ctx object = do
   -- are, and the program reads them itself.
   _ <- compositorCreate displayPtr 6 nullPtr
   _ <- shmCreate displayPtr
+  -- Clients which draw with the GPU hand over their buffers as they are
+  node <- renderNode
+  dmabuf <- if node == 0 then pure nullPtr else linuxDmabufCreate displayPtr node
+  when (dmabuf == nullPtr) $
+    say ctx "[gdcompositor] DMA-BUFs are not offered (there is no DRM render node); clients use shared memory"
   _ <- subcompositorCreate displayPtr
   _ <- dataDeviceManagerCreate displayPtr
   shell <- xdgShellCreate displayPtr 6
@@ -173,6 +201,7 @@ start ctx object = do
   created <-
     World ctx object presenterValue displayPtr loopPtr seatPtr keyboardPtr
       <$> newIORef Nothing
+      <*> newIORef Nothing
       <*> newIORef []
       <*> newIORef 0
       <*> newIORef Nothing
@@ -198,11 +227,12 @@ stop node = do
     forM_ ws $ \window -> do
       readIORef (windowListeners window) >>= mapM_ unlisten
       dropView w window
+    -- The images and the locks on the buffers go once the GPU is done with them,
+    -- while the buffers still have their clients
+    drainGraveyard (presenter w)
     keyboardDestroy (keyboard w)
     displayDestroyClients (display w)
     displayDestroy (display w)
-    -- The images may go once the GPU is done with them
-    drainGraveyard (presenter w)
 
 process :: Node -> Double -> IO ()
 process node delta = do
@@ -235,6 +265,9 @@ newToplevel w toplevel = do
       <$> newIORef Nothing
       <*> newIORef Nothing
       <*> newIORef Nothing
+      <*> newIORef Nothing
+      <*> newIORef []
+      <*> newIORef False
       <*> newIORef False
       <*> newIORef []
   commits <- surfaceCommit surface >>= \signal -> listen signal (\(_ :: Ptr ()) -> onCommit window)
@@ -255,7 +288,7 @@ onCommit window = do
       -- The images lack what the client has changed
       damage <- surfaceDamage (windowSurface window)
       view <- readIORef (windowView window)
-      forM_ ((,) <$> damage <*> view) $ \(box, shown) -> addDamage (viewRing shown) box
+      forM_ ((,) <$> damage <*> (view >>= viewRing)) $ \(box, ring) -> addDamage ring box
       -- Hold the buffer, which wlroots lets go of after this commit
       current <- surfaceBuffer (windowSurface window)
       forM_ current bufferLock
@@ -326,14 +359,21 @@ focusWindow w window = do
   forM_ (zip [0 ..] ordered) $ \(level, other) ->
     readIORef (windowSprite other) >>= mapM_ (\sprite -> canvasItemSetZIndex (context w) sprite level)
 
--- | Gives up the images of the window, and the buffer it holds. The texture of
--- its sprite stays, to be used again.
+-- | Gives up what the window shows: its images, the DMA-BUFs it has made images,
+-- and the buffers it holds. The texture of its sprite stays, to be used again.
 dropView :: World -> Window -> IO ()
 dropView w window = do
   view <- readIORef (windowView window)
-  forM_ view $ \shown -> destroyRing (presenter w) (viewRing shown)
+  forM_ (view >>= viewRing) (destroyRing (presenter w))
   writeIORef (windowView window) Nothing
+  imports <- readIORef (windowImports window)
+  forM_ imports $ \(_, imported, listener) -> do
+    unlisten listener
+    freeImported (presenter w) imported
+  writeIORef (windowImports window) []
   releaseBuffer window
+  releaseShown w window
+  writeIORef (windowOpaque window) False
 
 -- | Lets go of the buffer which the window holds, so that the client may draw on
 -- it again.
@@ -343,46 +383,126 @@ releaseBuffer window = do
   forM_ held bufferUnlock
   writeIORef (windowBuffer window) Nothing
 
+-- | Lets go of the DMA-BUF which the GPU reads, once Godot cannot be reading it
+-- any more.
+releaseShown :: World -> Window -> IO ()
+releaseShown w window = do
+  shown <- readIORef (windowShown window)
+  forM_ shown (unlockLater (presenter w))
+  writeIORef (windowShown window) Nothing
+
 -- | Shows what the client has committed.
 upload :: World -> Window -> IO ()
 upload w window = do
-  let ctx = context w
   dirty <- readIORef (windowDirty window)
   sprite <- readIORef (windowSprite window)
   buffer <- readIORef (windowBuffer window)
   case (dirty, sprite, buffer) of
     (True, Just shown, Just current) -> do
-      size <- bufferSize current
-      shownView <- viewOf shown size
-      forM_ shownView $ \view -> do
-        texture <- writeRing (viewRing view) current
-        forM_ texture (texture2DRDSetTextureRdRid ctx (viewTexture view))
-      -- The pixels are in the image, so the client may have its buffer back
-      releaseBuffer window
+      attributes <- bufferDmabuf current
+      case attributes of
+        Just dmabuf -> presentDmabuf w window shown current dmabuf
+        Nothing -> presentShared w window shown current
       writeIORef (windowDirty window) False
     _ -> pure ()
-  where
-    -- The view of the window, made again if the client has changed its size
-    viewOf shown (width, height) = do
+
+-- | The texture of the sprite of the window, made when it first shows something.
+textureOf :: World -> Window -> Object -> IO Object
+textureOf w window sprite = do
+  view <- readIORef (windowView window)
+  case view of
+    Just current -> pure (viewTexture current)
+    Nothing -> do
+      created <- newTexture2DRD (context w)
+      sprite2DSetTexture (context w) sprite created
+      pure created
+
+-- | Makes the sprite show the first pixels of its texture, as many as the
+-- window has. The texture of a DMA-BUF may be wider than that.
+showRegion :: World -> Object -> (Int, Int) -> IO ()
+showRegion w sprite (width, height) = do
+  sprite2DSetRegionEnabled (context w) sprite True
+  sprite2DSetRegionRect
+    (context w)
+    sprite
+    (Rect2 (Vector2 0 0) (Vector2 (fromIntegral width) (fromIntegral height)))
+
+-- | Shows a buffer in shared memory: its damaged box is copied into the next
+-- image of the ring.
+presentShared :: World -> Window -> Object -> Ptr Buffer -> IO ()
+presentShared w window sprite current = do
+  size@(width, height) <- bufferSize current
+  old <- readIORef (windowView window)
+  ring <- case old >>= viewRing of
+    Just existing | ringSize existing == size -> pure (Just existing)
+    stale -> do
+      forM_ stale (destroyRing (presenter w))
+      newRing (presenter w) width height
+  texture <- textureOf w window sprite
+  writeIORef (windowView window) (Just (View texture size ring))
+  when (fmap viewSize old /= Just size || isNothing (old >>= viewRing)) $
+    showRegion w sprite size
+  -- Pixels in shared memory are copied with an alpha of their own
+  setOpaque w window sprite False
+  forM_ ring $ \images -> do
+    rid <- writeRing images current
+    forM_ rid (texture2DRDSetTextureRdRid (context w) texture)
+  -- The pixels are in the image, so the client may have its buffer back
+  releaseBuffer window
+  releaseShown w window
+
+-- | Shows a DMA-BUF: the GPU reads the memory of the client, which is kept
+-- locked while it does.
+presentDmabuf :: World -> Window -> Object -> Ptr Buffer -> Dmabuf -> IO ()
+presentDmabuf w window sprite current attributes = do
+  imports <- readIORef (windowImports window)
+  imported <- case [imported | (buffer, imported, _) <- imports, buffer == current] of
+    known : _ -> pure (Just known)
+    [] -> do
+      made <- importBuffer (presenter w) attributes
+      case made of
+        Left reason -> do
+          say (context w) ("[gdcompositor] " ++ reason)
+          pure Nothing
+        Right fresh -> do
+          signal <- bufferDestroy current
+          listener <- listen signal (\(_ :: Ptr ()) -> forgetImport w window current)
+          modifyIORef' (windowImports window) ((current, fresh, listener) :)
+          pure (Just fresh)
+  case imported of
+    Nothing -> releaseBuffer window
+    Just image -> do
       old <- readIORef (windowView window)
-      case old of
-        Just view | ringSize (viewRing view) == (width, height) -> pure old
-        _ -> do
-          forM_ old $ \view -> destroyRing (presenter w) (viewRing view)
-          writeIORef (windowView window) Nothing
-          ring <- newRing (presenter w) width height
-          case ring of
-            Nothing -> pure Nothing
-            Just fresh -> do
-              texture <- case old of
-                Just view -> pure (viewTexture view)
-                Nothing -> do
-                  created <- newTexture2DRD (context w)
-                  sprite2DSetTexture (context w) shown created
-                  pure created
-              let view = View texture fresh
-              writeIORef (windowView window) (Just view)
-              pure (Just view)
+      -- The images in shared memory are not needed any more
+      forM_ (old >>= viewRing) (destroyRing (presenter w))
+      texture <- textureOf w window sprite
+      let size = (dmabufWidth attributes, dmabufHeight attributes)
+      writeIORef (windowView window) (Just (View texture size Nothing))
+      when (fmap viewSize old /= Just size || isJust (old >>= viewRing)) $
+        showRegion w sprite size
+      texture2DRDSetTextureRdRid (context w) texture (importedTexture image)
+      setOpaque w window sprite (importedOpaque image)
+      -- The buffer is what the GPU reads now. The one before it may go once the
+      -- frames which could still read it are over, unless it is the same.
+      previous <- readIORef (windowShown window)
+      forM_ previous $ \old' ->
+        if old' == current
+          then bufferUnlock old'
+          else unlockLater (presenter w) old'
+      writeIORef (windowShown window) (Just current)
+      -- The lock which the window held passed to windowShown
+      writeIORef (windowBuffer window) Nothing
+
+-- | The buffer has been destroyed, so the image which was made of it is not
+-- needed any more.
+forgetImport :: World -> Window -> Ptr Buffer -> IO ()
+forgetImport w window buffer = do
+  entries <- readIORef (windowImports window)
+  let (gone, kept) = partition (\(candidate, _, _) -> candidate == buffer) entries
+  writeIORef (windowImports window) kept
+  forM_ gone $ \(_, imported, listener) -> do
+    unlisten listener
+    freeImported (presenter w) imported
 
 -- Input -----------------------------------------------------------------------
 
@@ -402,7 +522,7 @@ windowAt w (Vector2 x y) = do
           Vector2 left top <- node2DGetPosition (context w) shown
           let localX = realToFrac (x - left) :: Double
               localY = realToFrac (y - top) :: Double
-              (width, height) = ringSize (viewRing current)
+              (width, height) = viewSize current
           if localX >= 0 && localY >= 0 && localX < fromIntegral width && localY < fromIntegral height
             then pure (Just (window, localX, localY))
             else go rest
@@ -488,7 +608,7 @@ windowSize :: Window -> IO (Maybe (Int, Int))
 windowSize window = do
   view <- readIORef (windowView window)
   case view of
-    Just shown -> pure (Just (ringSize (viewRing shown)))
+    Just shown -> pure (Just (viewSize shown))
     Nothing -> readIORef (windowBuffer window) >>= mapM bufferSize
 
 -- | Where the window is, in the coordinates of the game.
@@ -512,3 +632,30 @@ visibleWindows w ws = do
       (,) <$> windowPlace w window <*> surfaceOpaque (windowSurface window)
   let screen = Rect (realToFrac x) (realToFrac y) (realToFrac width) (realToFrac height)
   pure [windowId window | (window, True) <- zip ws (seen screen entries)]
+
+-- Materials -------------------------------------------------------------------
+
+-- | Makes the sprite ignore the alpha of its texture, or not. A DMA-BUF of a
+-- format without alpha has an unused byte where the alpha would be, and nothing
+-- says what is in it.
+setOpaque :: World -> Window -> Object -> Bool -> IO ()
+setOpaque w window sprite wanted = do
+  current <- readIORef (windowOpaque window)
+  when (current /= wanted) $ do
+    material <- if wanted then Just <$> opaqueMaterialOf w else pure Nothing
+    canvasItemSetMaterial (context w) sprite (fromMaybe (borrowedObject nullPtr) material)
+    writeIORef (windowOpaque window) wanted
+
+opaqueMaterialOf :: World -> IO Object
+opaqueMaterialOf w = do
+  made <- readIORef (opaqueMaterial w)
+  case made of
+    Just material -> pure material
+    Nothing -> do
+      let ctx = context w
+      shader <- newShader ctx
+      shaderSetCode ctx shader "shader_type canvas_item;\nvoid fragment() { COLOR = vec4(texture(TEXTURE, UV).rgb, 1.0); }\n"
+      material <- newShaderMaterial ctx
+      shaderMaterialSetShader ctx material shader
+      writeIORef (opaqueMaterial w) (Just material)
+      pure material
