@@ -46,3 +46,38 @@ spec = describe "seen" $ do
         (Just (Rect 40 40 400 300), True)
       ]
       `shouldBe` [False, False, True]
+
+  describe "seen, with several windows in front" $ do
+    it "does not see a window which opaque windows hold together" $
+      seen
+        screen
+        [ (Just (Rect 100 100 200 100), True),
+          (Just (Rect 50 50 150 200), True),
+          (Just (Rect 200 50 150 200), True)
+        ]
+        `shouldBe` [False, True, True]
+
+    it "sees a window when the windows in front leave a gap" $
+      seen
+        screen
+        [ (Just (Rect 100 100 200 100), True),
+          (Just (Rect 50 50 120 200), True),
+          (Just (Rect 200 50 150 200), True)
+        ]
+        `shouldBe` [True, True, True]
+
+    it "does not see a window whose part on the screen is held, though the rest lies outside" $
+      seen
+        screen
+        [ (Just (Rect (-100) 100 200 100), True),
+          (Just (Rect 0 50 150 200), True)
+        ]
+        `shouldBe` [False, True]
+
+    it "sees a window which is only held outside of the screen" $
+      seen
+        screen
+        [ (Just (Rect 1200 100 200 100), True),
+          (Just (Rect 1300 50 200 200), True)
+        ]
+        `shouldBe` [True, False]

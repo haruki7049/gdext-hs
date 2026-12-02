@@ -559,6 +559,8 @@ input ctx node arguments = do
             echo <- inputEventIsEcho ctx event
             -- The client repeats keys by itself
             unless echo $ keyPressed w time code pressed
+    -- What the clients are to hear of this goes out now, not with the next frame
+    displayFlushClients (display w)
 
 -- | The pointer has moved to the position, in the coordinates of the game.
 pointerMoved :: World -> Word32 -> Vector2 -> IO ()

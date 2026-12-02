@@ -127,11 +127,12 @@ data Ring = Ring
 ringSize :: Ring -> (Int, Int)
 ringSize ring = (ringWidth ring, ringHeight ring)
 
--- | The number of images. One is shown, and Godot may be drawing the one before
--- it, so there have to be more than two for the CPU never to write what the GPU
--- reads.
+-- | The number of images. A window is written once per frame, so the image which
+-- is written was shown three frames ago, and Godot, which keeps two frames in
+-- flight, is done with it. Two images would not do: the one before the shown one
+-- may still be read.
 ringLength :: Int
-ringLength = 4
+ringLength = 3
 
 -- | A texture of Godot made of the image, which it samples. The numbers are
 -- @TEXTURE_TYPE_2D@, @DATA_FORMAT_B8G8R8A8_UNORM@, @TEXTURE_SAMPLES_1@, and
