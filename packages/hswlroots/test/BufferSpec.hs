@@ -17,6 +17,9 @@ foreign import ccall unsafe "test_buffer_set"
 foreign import ccall unsafe "test_buffer_free"
   testBufferFree :: Ptr Buffer -> IO ()
 
+foreign import ccall unsafe "test_buffer_destroyed_count"
+  testBufferDestroyedCount :: IO Int
+
 -- | The FourCC codes of the formats
 argb8888, xrgb8888 :: Word32
 argb8888 = 0x34325241
@@ -60,6 +63,16 @@ spec = describe "Wlroots.Buffer" $ do
   it "has nothing to say about a buffer which is not a DMA-BUF" $
     withBuffer argb8888 pixelAt $ \buffer ->
       bufferDmabuf buffer `shouldReturn` Nothing
+
+  it "keeps a locked buffer alive until it is unlocked" $ do
+    destroyedBefore <- testBufferDestroyedCount
+    buffer <- testBufferCreate 4 3 argb8888
+    bufferLock buffer
+    -- The producer lets go of it, but the lock holds it
+    testBufferFree buffer
+    testBufferDestroyedCount `shouldReturn` destroyedBefore
+    bufferUnlock buffer
+    testBufferDestroyedCount `shouldReturn` (destroyedBefore + 1)
 
   it "tells the size of a buffer" $
     withBuffer argb8888 pixelAt $ \buffer ->

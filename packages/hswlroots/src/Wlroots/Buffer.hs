@@ -7,6 +7,8 @@ module Wlroots.Buffer
   ( -- * Buffers
     Buffer,
     surfaceBuffer,
+    bufferLock,
+    bufferUnlock,
     bufferSize,
     bufferDestroy,
 
@@ -27,6 +29,7 @@ module Wlroots.Buffer
   )
 where
 
+import Control.Monad (void)
 import Data.Int (Int64)
 import Data.Word (Word32, Word64, Word8)
 import Foreign.C.Types (CInt (..))
@@ -58,12 +61,24 @@ data Box = Box
 foreign import ccall unsafe "hswlr_surface_buffer"
   c_surfaceBuffer :: Ptr Surface -> IO (Ptr Buffer)
 
--- | The buffer which the surface shows. It stays alive until the next commit
--- replaces it. Nothing if there is none.
+-- | The buffer which the surface shows, if there is one. wlroots lets go of it
+-- as soon as the listeners of the commit have run, so it can only be used inside
+-- of them, unless it is locked with 'bufferLock'.
 surfaceBuffer :: Ptr Surface -> IO (Maybe (Ptr Buffer))
 surfaceBuffer surface = do
   buffer <- c_surfaceBuffer surface
   pure (if buffer == nullPtr then Nothing else Just buffer)
+
+foreign import ccall unsafe "wlr_buffer_lock"
+  c_bufferLock :: Ptr Buffer -> IO (Ptr Buffer)
+
+-- | Keeps the buffer alive, and unreleased to the client, until it is unlocked.
+bufferLock :: Ptr Buffer -> IO ()
+bufferLock buffer = void (c_bufferLock buffer)
+
+-- | Lets go of a lock. The buffer is released once nothing holds it.
+foreign import ccall unsafe "wlr_buffer_unlock"
+  bufferUnlock :: Ptr Buffer -> IO ()
 
 foreign import ccall unsafe "hswlr_buffer_size"
   c_bufferSize :: Ptr Buffer -> Ptr CInt -> Ptr CInt -> IO ()

@@ -11,8 +11,11 @@ struct test_buffer {
   uint32_t format;
 };
 
+static int destroyed;
+
 static void test_buffer_destroy(struct wlr_buffer *buffer) {
   struct test_buffer *self = (struct test_buffer *)buffer;
+  destroyed++;
   free(self->pixels);
   free(self);
 }
@@ -49,3 +52,5 @@ void test_buffer_set(struct wlr_buffer *buffer, int x, int y, uint32_t pixel) {
 }
 
 void test_buffer_free(struct wlr_buffer *buffer) { wlr_buffer_drop(buffer); }
+
+int test_buffer_destroyed_count(void) { return destroyed; }
