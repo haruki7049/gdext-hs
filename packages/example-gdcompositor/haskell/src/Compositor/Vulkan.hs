@@ -10,6 +10,7 @@ module Compositor.Vulkan
     newHostImage,
     importDmabuf,
     destroyImage,
+    probeDmabuf,
   )
 where
 
@@ -100,3 +101,13 @@ foreign import ccall unsafe "gdvk_destroy"
 -- | Frees the image. The GPU must be done with it.
 destroyImage :: Image -> IO ()
 destroyImage image = c_destroy (imageHandle image) (imageMemory image)
+
+foreign import ccall unsafe "gdvk_probe_dmabuf"
+  c_probeDmabuf :: IO CInt
+
+-- | Whether this GPU takes a DMA-BUF as an image: a buffer is exported on the
+-- device of Godot and imported again. Left is the reason if it does not.
+probeDmabuf :: IO (Either Int ())
+probeDmabuf = do
+  code <- c_probeDmabuf
+  pure (if code == 0 then Right () else Left (fromIntegral code))

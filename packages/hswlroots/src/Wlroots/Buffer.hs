@@ -26,6 +26,8 @@ module Wlroots.Buffer
     Dmabuf (..),
     Plane (..),
     bufferDmabuf,
+    dmabufReady,
+    dmabufCopyBgra,
   )
 where
 
@@ -203,3 +205,44 @@ bufferDmabuf buffer =
     triples (fd : offset : stride : rest) =
       Plane (fromIntegral fd) (fromIntegral offset) (fromIntegral stride) : triples rest
     triples _ = []
+
+foreign import ccall unsafe "hswlr_dmabuf_ready"
+  c_dmabufReady :: CInt -> IO CInt
+
+-- | Whether whoever draws on the DMA-BUF has finished, so that its contents are
+-- the frame the client meant to show. A client which draws with a GPU commits
+-- before the GPU is done, and the kernel keeps the fence of the drawing with the
+-- buffer. A buffer which cannot say, as on a kernel without that, counts as done.
+dmabufReady :: Dmabuf -> IO Bool
+dmabufReady attributes = case dmabufPlanes attributes of
+  Plane fd _ _ : _ -> (/= 0) <$> c_dmabufReady (fromIntegral fd)
+  [] -> pure True
+
+foreign import ccall safe "hswlr_dmabuf_copy_bgra"
+  c_dmabufCopyBgra ::
+    CInt -> Word32 -> Word32 -> Word32 -> CInt -> CInt -> Ptr Word8 -> Word32 -> CInt -> CInt -> CInt -> CInt -> IO CInt
+
+-- | Copies the box of the pixels of a linear DMA-BUF to the same place in the
+-- destination, like 'bufferCopyBgra' does for shared memory. It maps the buffer, so
+-- it works on any GPU whose memory the CPU can reach, and the access waits for
+-- whoever is still drawing on it. Returns False if the buffer cannot be mapped or
+-- has a format which is not ARGB8888 or XRGB8888.
+dmabufCopyBgra :: Dmabuf -> Ptr Word8 -> Int -> Box -> IO Bool
+dmabufCopyBgra attributes destination stride (Box x y width height) =
+  case dmabufPlanes attributes of
+    [Plane fd offset rowBytes] ->
+      (/= 0)
+        <$> c_dmabufCopyBgra
+          (fromIntegral fd)
+          (dmabufFormat attributes)
+          (fromIntegral offset)
+          (fromIntegral rowBytes)
+          (fromIntegral (dmabufWidth attributes))
+          (fromIntegral (dmabufHeight attributes))
+          destination
+          (fromIntegral stride)
+          (fromIntegral x)
+          (fromIntegral y)
+          (fromIntegral width)
+          (fromIntegral height)
+    _ -> pure False

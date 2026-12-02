@@ -36,7 +36,7 @@ import Compositor.Vulkan
 import Control.Monad (forM_)
 import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (partition)
-import Data.Word (Word32)
+import Data.Word (Word32, Word8)
 import Foreign.Ptr (Ptr)
 import Godot.Classes.R
   ( renderingDeviceFreeRid,
@@ -49,7 +49,6 @@ import Wlroots.Buffer
     Buffer,
     Dmabuf (..),
     Plane (..),
-    bufferCopyBgra,
     bufferUnlock,
   )
 
@@ -216,11 +215,11 @@ addDamage ring box = modifyIORef' (ringPending ring) (map add)
     add Clean = Dirty box
     add (Dirty old) = Dirty (old `union` box)
 
--- | Brings the next image up to date with the buffer, which holds the latest
--- frame, and returns its texture to show. Nothing if the frame has changed
--- nothing, or the buffer cannot be read.
-writeRing :: Ring -> Ptr Buffer -> IO (Maybe RID)
-writeRing ring buffer = do
+-- | Brings the next image up to date, given how to copy a box of the latest frame
+-- (to a destination with a stride in bytes), and returns its texture to show.
+-- Nothing if the frame has changed nothing, or the copy failed.
+writeRing :: Ring -> (Ptr Word8 -> Int -> Box -> IO Bool) -> IO (Maybe RID)
+writeRing ring copy = do
   index <- readIORef (ringNext ring)
   pending <- readIORef (ringPending ring)
   case pending !! index of
@@ -228,7 +227,7 @@ writeRing ring buffer = do
     Dirty box -> do
       let slot = ringSlots ring !! index
           image = slotImage slot
-      copied <- bufferCopyBgra buffer (imagePixels image) (imagePitch image) box
+      copied <- copy (imagePixels image) (imagePitch image) box
       if not copied
         then pure Nothing
         else do

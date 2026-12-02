@@ -1,8 +1,14 @@
 // The part of the bindings which Haskell cannot express: listeners on signals,
 // and access to the fields of the structs of wlroots.
 
+#include <errno.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <linux/dma-buf.h>
 #include <time.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -283,9 +289,47 @@ int hswlr_surface_opaque(struct wlr_surface *surface) {
          PIXMAN_REGION_IN;
 }
 
-// Copies a box of the pixels of a shared memory buffer, as the bytes B, G, R, A
-// of a little-endian ARGB8888 pixel, to the same place in the destination. A
-// format without alpha gets an opaque one.
+// Copies a box of pixels, as the bytes B, G, R, A of a little-endian ARGB8888
+// pixel, to the same place in the destination. A format without alpha gets an
+// opaque one. The box is clipped to the size of the source, whatever the client has
+// said. Returns 0 for a format which is not one of the two.
+static int hswlr_copy_box(const uint8_t *data, size_t stride, uint32_t format,
+                          int source_width, int source_height, uint8_t *destination,
+                          uint32_t destination_stride, int x, int y, int width,
+                          int height) {
+  if (format != HSWLR_FORMAT_ARGB8888 && format != HSWLR_FORMAT_XRGB8888)
+    return 0;
+  if (x < 0) { width += x; x = 0; }
+  if (y < 0) { height += y; y = 0; }
+  if (x + width > source_width) width = source_width - x;
+  if (y + height > source_height) height = source_height - y;
+  // The source may be memory of a GPU, which the CPU reads very slowly with loads of
+  // one pixel, and the destination is written to and never read. So a row is read
+  // by memcpy, which moves it in wide loads, into a buffer in the cache, and the
+  // pixels are made opaque there.
+  uint32_t *row_buffer = NULL;
+  if (format == HSWLR_FORMAT_XRGB8888 && width > 0) {
+    row_buffer = malloc((size_t)width * 4);
+    if (!row_buffer)
+      return 0;
+  }
+  for (int row = y; row < y + height; row++) {
+    const uint8_t *from = data + (size_t)row * stride + (size_t)x * 4;
+    uint8_t *to = destination + (size_t)row * destination_stride + (size_t)x * 4;
+    if (format == HSWLR_FORMAT_ARGB8888) {
+      memcpy(to, from, (size_t)width * 4);
+    } else {
+      memcpy(row_buffer, from, (size_t)width * 4);
+      uint32_t *target = (uint32_t *)to;
+      for (int column = 0; column < width; column++)
+        target[column] = row_buffer[column] | 0xff000000u;
+    }
+  }
+  free(row_buffer);
+  return 1;
+}
+
+// Copies a box of the pixels of a buffer in shared memory.
 int hswlr_buffer_copy_bgra(struct wlr_buffer *buffer, uint8_t *destination,
                            uint32_t destination_stride, int x, int y, int width,
                            int height) {
@@ -295,29 +339,45 @@ int hswlr_buffer_copy_bgra(struct wlr_buffer *buffer, uint8_t *destination,
   if (!wlr_buffer_begin_data_ptr_access(buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ,
                                         &data, &format, &stride))
     return 0;
-  int ok = 0;
-  if (format == HSWLR_FORMAT_ARGB8888 || format == HSWLR_FORMAT_XRGB8888) {
-    // Clip to the buffer, whatever the client has said
-    if (x < 0) { width += x; x = 0; }
-    if (y < 0) { height += y; y = 0; }
-    if (x + width > buffer->width) width = buffer->width - x;
-    if (y + height > buffer->height) height = buffer->height - y;
-    for (int row = y; row < y + height; row++) {
-      const uint8_t *from = (const uint8_t *)data + (size_t)row * stride + (size_t)x * 4;
-      uint8_t *to = destination + (size_t)row * destination_stride + (size_t)x * 4;
-      if (format == HSWLR_FORMAT_ARGB8888) {
-        memcpy(to, from, (size_t)width * 4);
-      } else {
-        const uint32_t *source = (const uint32_t *)from;
-        uint32_t *target = (uint32_t *)to;
-        for (int column = 0; column < width; column++)
-          target[column] = source[column] | 0xff000000u;
-      }
-    }
-    ok = 1;
-  }
+  int ok = hswlr_copy_box(data, stride, format, buffer->width, buffer->height,
+                          destination, destination_stride, x, y, width, height);
   wlr_buffer_end_data_ptr_access(buffer);
   return ok;
+}
+
+// Copies a box of the pixels of a linear DMA-BUF by mapping it, which works on any
+// GPU whose memory the CPU can reach. The kernel makes the start of the access
+// wait for whoever is still drawing on it. Returns 0 if it cannot be mapped.
+int hswlr_dmabuf_copy_bgra(int fd, uint32_t format, uint32_t offset, uint32_t stride,
+                           int source_width, int source_height, uint8_t *destination,
+                           uint32_t destination_stride, int x, int y, int width,
+                           int height) {
+  size_t length = (size_t)offset + (size_t)stride * source_height;
+  void *map = mmap(NULL, length, PROT_READ, MAP_SHARED, fd, 0);
+  if (map == MAP_FAILED)
+    return 0;
+  struct dma_buf_sync sync = {.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+  // Not every file descriptor is a DMA-BUF, so a failure only means no waiting
+  ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+  int ok = hswlr_copy_box((const uint8_t *)map + offset, stride, format, source_width,
+                          source_height, destination, destination_stride, x, y, width,
+                          height);
+  sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+  ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+  munmap(map, length);
+  return ok;
+}
+
+// Whether whoever draws on the DMA-BUF is done. A buffer which cannot say, or is not
+// a DMA-BUF, counts as done.
+int hswlr_dmabuf_ready(int fd) {
+  struct dma_buf_export_sync_file request = {.flags = DMA_BUF_SYNC_READ, .fd = -1};
+  if (ioctl(fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &request) < 0)
+    return 1;
+  struct pollfd waiting = {.fd = request.fd, .events = POLLIN};
+  int result = poll(&waiting, 1, 0);
+  close(request.fd);
+  return result != 0;
 }
 
 // The attributes of a DMA-BUF buffer, as 5 + 3 * 4 numbers: width, height,

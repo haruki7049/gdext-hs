@@ -15,15 +15,17 @@ where
 import Compositor.Keymap (evdevButton, evdevKey)
 import Compositor.Present
 import Compositor.Visibility (Rect (..), seen)
-import Compositor.Vulkan (initVulkan, renderNode)
+import Compositor.Vulkan (initVulkan, probeDmabuf, renderNode)
 import Control.Monad (forM, forM_, unless, when)
+import Data.Either (isRight)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (find, partition)
 import Data.Maybe (fromMaybe, isJust, isNothing)
-import Data.Word (Word32)
+import Data.Word (Word32, Word8)
 import Foreign.Ptr (Ptr, castPtr, intPtrToPtr, nullPtr)
 import Foreign.Storable (peek, peekElemOff)
+import GHC.Clock (getMonotonicTimeNSec)
 import Godot.Class (ClassSpec (..), Virtual (Virtual), peekDouble)
 import Godot.Classes.C (canvasItemGetViewportRect, canvasItemSetMaterial, canvasItemSetZIndex)
 import Godot.Classes.I
@@ -60,6 +62,7 @@ import Godot.Classes.T (newTexture2DRD, texture2DRDSetTextureRdRid)
 import Godot.Core (Context, Object (..), RID (..), Rect2 (..), Vector2 (..), borrowedObject)
 import Godot.Utility (gdPrint)
 import Godot.Variant (Variant (VariantString))
+import System.Environment (lookupEnv)
 import Wlroots.Buffer
 import Wlroots.Compositor
 import Wlroots.Seat
@@ -96,6 +99,9 @@ data Window = Window
     windowImports :: IORef [(Ptr Buffer, Imported, Listener)],
     -- | Whether the sprite has the material which makes it opaque
     windowOpaque :: IORef Bool,
+    -- | The frames to wait before copying a DMA-BUF again, because copying the memory
+    -- of a GPU through the CPU is slow and must not hold up the game
+    windowCooldown :: IORef Int,
     -- | Whether the client has committed something which is not shown yet
     windowDirty :: IORef Bool,
     windowListeners :: IORef [Listener]
@@ -121,7 +127,13 @@ data World = World
     -- | The window with the pointer
     hovered :: IORef (Maybe Int),
     -- | Milliseconds since the node was ready
-    clock :: IORef Word32
+    clock :: IORef Word32,
+    -- | Whether the GPU of Godot has taken the DMA-BUFs so far. When it has not,
+    -- they are copied through the CPU.
+    importWorks :: IORef Bool,
+    -- | Whether DMA-BUFs are always copied (GDCOMPOSITOR_DMABUF=copy), which is a
+    -- way to find out whether the import is at fault
+    copyOnly :: Bool
   }
 
 data Node = Node
@@ -185,11 +197,17 @@ start ctx object = do
   -- are, and the program reads them itself.
   _ <- compositorCreate displayPtr 6 nullPtr
   _ <- shmCreate displayPtr
-  -- Clients which draw with the GPU hand over their buffers as they are
+  -- Clients which draw with the GPU hand over their buffers as they are, if this
+  -- GPU takes them. If it does not, they draw in shared memory instead.
+  probe <- probeDmabuf
   node <- renderNode
-  dmabuf <- if node == 0 then pure nullPtr else linuxDmabufCreate displayPtr node
+  dmabuf <- case probe of
+    Right () | node /= 0 -> linuxDmabufCreate displayPtr node
+    _ -> pure nullPtr
   when (dmabuf == nullPtr) $
-    say ctx "[gdcompositor] DMA-BUFs are not offered (there is no DRM render node); clients use shared memory"
+    say ctx $ case probe of
+      Left code -> "[gdcompositor] This GPU does not take DMA-BUFs (code " ++ show code ++ "); clients draw in shared memory"
+      Right () -> "[gdcompositor] There is no DRM render node, so DMA-BUFs are not offered; clients draw in shared memory"
   _ <- subcompositorCreate displayPtr
   _ <- dataDeviceManagerCreate displayPtr
   shell <- xdgShellCreate displayPtr 6
@@ -198,6 +216,9 @@ start ctx object = do
   keyboardPtr <- keyboardCreate seatPtr
   socket <- displayAddSocketAuto displayPtr
   loopPtr <- displayGetEventLoop displayPtr
+  mode <- lookupEnv "GDCOMPOSITOR_DMABUF"
+  when (mode == Just "copy") $
+    say ctx "[gdcompositor] GDCOMPOSITOR_DMABUF=copy: DMA-BUFs are copied through the CPU, not imported"
   created <-
     World ctx object presenterValue displayPtr loopPtr seatPtr keyboardPtr
       <$> newIORef Nothing
@@ -207,6 +228,8 @@ start ctx object = do
       <*> newIORef Nothing
       <*> newIORef Nothing
       <*> newIORef 0
+      <*> newIORef (isRight probe)
+      <*> pure (mode == Just "copy")
   signal <- xdgShellNewToplevel shell
   listener <- listen signal (newToplevel created)
   writeIORef (shellListener created) (Just listener)
@@ -270,6 +293,7 @@ newToplevel w toplevel = do
       <*> newIORef Nothing
       <*> newIORef []
       <*> newIORef False
+      <*> newIORef 0
       <*> newIORef False
       <*> newIORef []
   commits <- surfaceCommit surface >>= \signal -> listen signal (\(_ :: Ptr ()) -> onCommit window)
@@ -405,10 +429,11 @@ upload w window = do
   case (dirty, sprite, buffer) of
     (True, Just shown, Just current) -> do
       attributes <- bufferDmabuf current
-      case attributes of
+      done <- case attributes of
         Just dmabuf -> presentDmabuf w window shown current dmabuf
-        Nothing -> presentShared w window shown current
-      writeIORef (windowDirty window) False
+        Nothing -> presentShared w window shown current (bufferCopyBgra current) >> pure True
+      -- A frame which cannot be shown yet is tried again with the next one
+      when done $ writeIORef (windowDirty window) False
     _ -> pure ()
 
 -- | The texture of the sprite of the window, made when it first shows something.
@@ -432,10 +457,11 @@ showRegion w sprite (width, height) = do
     sprite
     (Rect2 (Vector2 0 0) (Vector2 (fromIntegral width) (fromIntegral height)))
 
--- | Shows a buffer in shared memory: its damaged box is copied into the next
--- image of the ring.
-presentShared :: World -> Window -> Object -> Ptr Buffer -> IO ()
-presentShared w window sprite current = do
+-- | Shows a buffer whose pixels the CPU copies, given the copy: its damaged box
+-- goes into the next image of the ring. That is a buffer in shared memory, or a
+-- DMA-BUF which is not imported.
+presentShared :: World -> Window -> Object -> Ptr Buffer -> (Ptr Word8 -> Int -> Box -> IO Bool) -> IO ()
+presentShared w window sprite current copy = do
   size@(width, height) <- bufferSize current
   old <- readIORef (windowView window)
   ring <- case old >>= viewRing of
@@ -450,33 +476,61 @@ presentShared w window sprite current = do
   -- Pixels in shared memory are copied with an alpha of their own
   setOpaque w window sprite False
   forM_ ring $ \images -> do
-    rid <- writeRing images current
+    rid <- writeRing images copy
     forM_ rid (texture2DRDSetTextureRdRid (context w) texture)
   -- The pixels are in the image, so the client may have its buffer back
   releaseBuffer window
   releaseShown w window
 
 -- | Shows a DMA-BUF: the GPU reads the memory of the client, which is kept
--- locked while it does.
-presentDmabuf :: World -> Window -> Object -> Ptr Buffer -> Dmabuf -> IO ()
+-- locked while it does. If the GPU of Godot cannot take the buffer, or the import
+-- is switched off, the pixels are copied through the CPU instead. Returns False
+-- when the client has not finished drawing, so that the frame has to wait.
+presentDmabuf :: World -> Window -> Object -> Ptr Buffer -> Dmabuf -> IO Bool
 presentDmabuf w window sprite current attributes = do
-  imports <- readIORef (windowImports window)
-  imported <- case [imported | (buffer, imported, _) <- imports, buffer == current] of
-    known : _ -> pure (Just known)
-    [] -> do
-      made <- importBuffer (presenter w) attributes
-      case made of
-        Left reason -> do
-          say (context w) ("[gdcompositor] " ++ reason)
-          pure Nothing
-        Right fresh -> do
-          signal <- bufferDestroy current
-          listener <- listen signal (\(_ :: Ptr ()) -> forgetImport w window current)
-          modifyIORef' (windowImports window) ((current, fresh, listener) :)
-          pure (Just fresh)
-  case imported of
-    Nothing -> releaseBuffer window
-    Just image -> do
+  working <- readIORef (importWorks w)
+  -- A client which draws with a GPU commits before the GPU is done. Showing the
+  -- buffer then would show a frame which is half drawn.
+  finished <- dmabufReady attributes
+  if not finished
+    then pure False
+    else
+      if copyOnly w || not working
+        then copyDmabuf
+        else importAndShow
+  where
+    -- Memory of a GPU is read slowly by the CPU, as slowly as a few megabytes per
+    -- second, which would hold up the whole game. So a window which is slow to copy
+    -- is copied less often, to cost a quarter of a frame at most.
+    copyDmabuf = do
+      waiting <- readIORef (windowCooldown window)
+      if waiting > 0
+        then writeIORef (windowCooldown window) (waiting - 1) >> pure False
+        else do
+          began <- getMonotonicTimeNSec
+          presentShared w window sprite current (dmabufCopyBgra attributes)
+          end <- getMonotonicTimeNSec
+          let milliseconds = fromIntegral (end - began) / 1000000 :: Double
+          writeIORef (windowCooldown window) (max 0 (ceiling (milliseconds / 4) - 1))
+          pure True
+    importAndShow = do
+      imports <- readIORef (windowImports window)
+      imported <- case [imported | (buffer, imported, _) <- imports, buffer == current] of
+        known : _ -> pure (Just known)
+        [] -> do
+          made <- importBuffer (presenter w) attributes
+          case made of
+            Left reason -> do
+              say (context w) ("[gdcompositor] " ++ reason ++ "; DMA-BUFs are copied through the CPU from now on")
+              writeIORef (importWorks w) False
+              pure Nothing
+            Right fresh -> do
+              signal <- bufferDestroy current
+              listener <- listen signal (\(_ :: Ptr ()) -> forgetImport w window current)
+              modifyIORef' (windowImports window) ((current, fresh, listener) :)
+              pure (Just fresh)
+      maybe copyDmabuf showImported imported
+    showImported image = do
       old <- readIORef (windowView window)
       -- The images in shared memory are not needed any more
       forM_ (old >>= viewRing) (destroyRing (presenter w))
@@ -497,6 +551,7 @@ presentDmabuf w window sprite current attributes = do
       writeIORef (windowShown window) (Just current)
       -- The lock which the window held passed to windowShown
       writeIORef (windowBuffer window) Nothing
+      pure True
 
 -- | The buffer has been destroyed, so the image which was made of it is not
 -- needed any more.

@@ -20,6 +20,12 @@ foreign import ccall unsafe "test_buffer_free"
 foreign import ccall unsafe "test_buffer_destroyed_count"
   testBufferDestroyedCount :: IO Int
 
+foreign import ccall unsafe "test_memfd_create"
+  testMemfdCreate :: Int -> IO Int
+
+foreign import ccall unsafe "test_memfd_set"
+  testMemfdSet :: Int -> Int -> Word32 -> IO ()
+
 -- | The FourCC codes of the formats
 argb8888, xrgb8888 :: Word32
 argb8888 = 0x34325241
@@ -59,7 +65,12 @@ row :: [Word32] -> [Word8]
 row pixels = concatMap bytesOf pixels ++ replicate 4 0
 
 spec :: Spec
-spec = describe "Wlroots.Buffer" $ do
+spec = do
+  bufferSpec
+  dmabufSpec
+
+bufferSpec :: Spec
+bufferSpec = describe "Wlroots.Buffer" $ do
   it "has nothing to say about a buffer which is not a DMA-BUF" $
     withBuffer argb8888 pixelAt $ \buffer ->
       bufferDmabuf buffer `shouldReturn` Nothing
@@ -115,3 +126,57 @@ spec = describe "Wlroots.Buffer" $ do
     withBuffer 0x12345678 (\_ _ -> 0) $ \buffer -> do
       (copied, _) <- copyBox buffer (Box 0 0 4 3)
       copied `shouldBe` False
+
+-- | A DMA-BUF which is plain memory: 4 by 3 pixels, with the stride and the
+-- offset given, holding the pixel at every place.
+withMemory :: Word32 -> Int -> Int -> (Word32 -> Int -> Int -> Int -> Dmabuf) -> (Dmabuf -> IO a) -> IO a
+withMemory format stride offset make action = do
+  fd <- testMemfdCreate (offset + stride * 3)
+  forM_ [0 .. 2] $ \y -> forM_ [0 .. 3] $ \x ->
+    testMemfdSet fd (offset + y * stride + x * 4) (pixelAt x y .&. (if format == xrgb8888 then 0x00ffffff else 0xffffffff))
+  action (make format fd stride offset)
+
+memoryDmabuf :: Word32 -> Int -> Int -> Int -> Dmabuf
+memoryDmabuf format fd stride offset =
+  Dmabuf 4 3 format 0 [Plane fd offset stride]
+
+copyDmabufBox :: Dmabuf -> Box -> IO (Bool, [[Word8]])
+copyDmabufBox attributes box =
+  allocaArray (20 * 3) $ \destination -> do
+    pokeArray destination (replicate (20 * 3) (0 :: Word8))
+    copied <- dmabufCopyBgra attributes destination 20 box
+    rows <- mapM (\index -> peekArray 20 (destination `plusPtr` (index * 20))) [0 .. 2]
+    pure (copied, rows)
+
+dmabufSpec :: Spec
+dmabufSpec = describe "a DMA-BUF read through its descriptor" $ do
+  it "copies the pixels of an ARGB8888 buffer, whose rows are padded" $
+    withMemory argb8888 32 0 memoryDmabuf $ \attributes -> do
+      result <- copyDmabufBox attributes (Box 0 0 4 3)
+      result `shouldBe` (True, [row [pixelAt x y | x <- [0 .. 3]] | y <- [0 .. 2]])
+
+  it "starts at the offset of the plane, and copies only the box" $
+    withMemory argb8888 32 8 memoryDmabuf $ \attributes -> do
+      result <- copyDmabufBox attributes (Box 1 1 2 1)
+      result
+        `shouldBe` ( True,
+                     [ row [0, 0, 0, 0],
+                       row [0, pixelAt 1 1, pixelAt 2 1, 0],
+                       row [0, 0, 0, 0]
+                     ]
+                   )
+
+  it "makes the pixels of an XRGB8888 buffer opaque" $
+    withMemory xrgb8888 32 0 memoryDmabuf $ \attributes -> do
+      result <- copyDmabufBox attributes (Box 0 0 4 3)
+      result
+        `shouldBe` (True, [row [pixelAt x y .&. 0x00ffffff + 0xff000000 | x <- [0 .. 3]] | y <- [0 .. 2]])
+
+  it "refuses a format it does not know" $
+    withMemory argb8888 32 0 (\_ fd s o -> memoryDmabuf 0x12345678 fd s o) $ \attributes -> do
+      (copied, _) <- copyDmabufBox attributes (Box 0 0 4 3)
+      copied `shouldBe` False
+
+  it "counts a descriptor which cannot say as done" $
+    withMemory argb8888 32 0 memoryDmabuf $ \attributes ->
+      dmabufReady attributes `shouldReturn` True

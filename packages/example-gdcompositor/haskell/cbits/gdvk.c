@@ -27,6 +27,7 @@ static PFN_vkBindImageMemory bind_memory;
 static PFN_vkMapMemory map_memory;
 static PFN_vkGetImageSubresourceLayout get_layout;
 static PFN_vkGetMemoryFdPropertiesKHR get_fd_properties;
+static PFN_vkGetMemoryFdKHR get_memory_fd;
 static PFN_vkDeviceWaitIdle wait_idle;
 
 // The B, G, R, A bytes of a little-endian ARGB8888 pixel
@@ -66,6 +67,7 @@ int gdvk_init(void *instance_handle, void *physical_handle, void *device_handle)
 #undef LOAD
   // Only needed to import DMA-BUFs
   get_fd_properties = (PFN_vkGetMemoryFdPropertiesKHR)gdpa(device, "vkGetMemoryFdPropertiesKHR");
+  get_memory_fd = (PFN_vkGetMemoryFdKHR)gdpa(device, "vkGetMemoryFdKHR");
   memory(physical, &memory_properties);
   return 0;
 }
@@ -232,4 +234,59 @@ int gdvk_import_dmabuf(int fd, uint32_t width, uint32_t height, uint32_t stride,
 void gdvk_destroy(uint64_t image, uint64_t memory) {
   destroy_image(device, (VkImage)image, NULL);
   free_memory(device, (VkDeviceMemory)memory, NULL);
+}
+
+// Finds out whether this GPU takes a DMA-BUF as an image, by making a buffer which
+// can be exported on the device of Godot, exporting it, and importing it again.
+// A client which draws with the GPU will hand over buffers which are like it. If
+// this fails, the compositor should not offer DMA-BUFs: the clients then draw in
+// shared memory. Returns 0 if the import works.
+int gdvk_probe_dmabuf(void) {
+  if (!get_memory_fd || !get_fd_properties)
+    return 1;
+  VkExternalMemoryImageCreateInfo external = {
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+  VkImageCreateInfo info = image_info(64, 64, &external);
+  VkImage image;
+  if (create_image(device, &info, NULL, &image))
+    return 2;
+  VkImageSubresource subresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+  VkSubresourceLayout layout;
+  get_layout(device, image, &subresource, &layout);
+  VkMemoryRequirements requirements;
+  get_requirements(device, image, &requirements);
+  uint32_t type = find_memory_type(requirements.memoryTypeBits, 0);
+  VkMemoryDedicatedAllocateInfo dedicated = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+                                             .image = image};
+  VkExportMemoryAllocateInfo export_info = {.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+                                            .pNext = &dedicated,
+                                            .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+  VkMemoryAllocateInfo allocate = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                   .pNext = &export_info,
+                                   .allocationSize = requirements.size,
+                                   .memoryTypeIndex = type};
+  VkDeviceMemory memory;
+  if (type == UINT32_MAX || allocate_memory(device, &allocate, NULL, &memory)) {
+    destroy_image(device, image, NULL);
+    return 3;
+  }
+  int code = 4;
+  int fd = -1;
+  VkMemoryGetFdInfoKHR get = {.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+                              .memory = memory,
+                              .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+  if (bind_memory(device, image, memory, 0) == 0 && get_memory_fd(device, &get, &fd) == 0) {
+    uint64_t imported_image, imported_memory;
+    uint32_t allocated_width;
+    if (gdvk_import_dmabuf(fd, 64, 64, (uint32_t)layout.rowPitch, 0, &imported_image,
+                           &imported_memory, &allocated_width) == 0) {
+      gdvk_destroy(imported_image, imported_memory);
+      code = 0;
+    }
+    close(fd);
+  }
+  destroy_image(device, image, NULL);
+  free_memory(device, memory, NULL);
+  return code;
 }

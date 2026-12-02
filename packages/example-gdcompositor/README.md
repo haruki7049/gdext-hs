@@ -101,11 +101,23 @@ unused byte says nothing. Godot enables no extension for DMA-BUFs, so the import
 relies on the driver accepting it anyway. It has run on an AMD GPU (RADV, Radeon
 RX 6700 XT) with clients which draw with the GPU (an OpenGL ES one and a Vulkan
 one) and with buffers made from memory, and with the software renderer
-(llvmpipe). Other drivers are untried. Nothing waits for a client which is still
-drawing on the GPU: the AMD driver orders the reads and the writes itself, and
-that is not guaranteed elsewhere. The compositor holds a replaced buffer for two
-frames, which is how many frames Godot keeps in flight; holding it longer slows a
-client which has only three buffers.
+(llvmpipe). Other drivers are untried. A client which draws with the GPU commits
+before the GPU is done, so a buffer is shown only once the fence which the kernel
+keeps with it has signaled (it is read as a sync file); until then the frame is
+tried again with the next one. The other way round, Godot does not tell the
+client when its GPU is done with a buffer, so the compositor holds a replaced
+buffer for two frames, which is how many frames Godot keeps in flight; holding it
+longer slows a client which has only three buffers. The AMD driver orders the
+client's writes after those reads itself, and that is not guaranteed elsewhere.
+
+When the node starts, it exports a buffer on the GPU of Godot and imports it
+again. If that fails, DMA-BUFs are not offered, and the clients draw in shared
+memory. If a buffer cannot be imported later, DMA-BUFs are copied through the CPU
+instead, which works for any GPU whose memory the CPU can map, but is slow: the
+CPU reads the memory of a GPU at a few megabytes per second. A window which is
+slow to copy is copied less often, so that it costs a quarter of a frame at most.
+Setting `GDCOMPOSITOR_DMABUF=copy` makes every DMA-BUF be copied, to find out
+whether the import is at fault.
 
 `_input` turns the events of Godot into the calls on the seat of wlroots, and
 `_exit_tree` stops everything before the scene is freed.

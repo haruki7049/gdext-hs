@@ -1,5 +1,6 @@
 // A buffer in plain memory, to test what reads buffers.
 
+#define _GNU_SOURCE
 #include <stdint.h>
 #include <stdlib.h>
 #include <wlr/interfaces/wlr_buffer.h>
@@ -54,3 +55,22 @@ void test_buffer_set(struct wlr_buffer *buffer, int x, int y, uint32_t pixel) {
 void test_buffer_free(struct wlr_buffer *buffer) { wlr_buffer_drop(buffer); }
 
 int test_buffer_destroyed_count(void) { return destroyed; }
+
+#include <sys/mman.h>
+#include <unistd.h>
+
+// A file descriptor of memory, for what reads a DMA-BUF through its descriptor.
+int test_memfd_create(size_t size) {
+  int fd = memfd_create("test", 0);
+  if (fd >= 0 && ftruncate(fd, size) != 0) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+void test_memfd_set(int fd, size_t offset, uint32_t value) {
+  uint32_t *map = mmap(NULL, offset + 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  map[offset / 4] = value;
+  munmap(map, offset + 4);
+}
