@@ -1,6 +1,7 @@
 module CompositorSpec (spec) where
 
 import Control.Exception (bracket)
+import Control.Monad (forM_)
 import Foreign.Ptr (nullPtr)
 import System.Directory (createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Environment (setEnv)
@@ -10,6 +11,7 @@ import System.Posix.Process (getProcessID)
 import Test.Hspec
 import Wlroots.Buffer
 import Wlroots.Compositor
+import Wlroots.Output
 import Wlroots.Render
 import Wlroots.Seat
 import Wlroots.Wayland
@@ -30,6 +32,7 @@ spec :: Spec
 spec = do
   specWithOutputs
   specWithoutRenderer
+  specOutput
 
 specWithOutputs :: Spec
 specWithOutputs = describe "a compositor without outputs" $
@@ -88,3 +91,22 @@ specWithoutRenderer = describe "a compositor without a renderer" $ do
         compositorCreate display 6 nullPtr >>= (`shouldNotBe` nullPtr)
         linuxDmabufCreate display device >>= (`shouldNotBe` nullPtr)
         displayDestroy display
+
+specOutput :: Spec
+specOutput = describe "an output" $
+  it "is made, and has its size changed, without a renderer" $
+    withRuntimeDir $ do
+      display <- displayCreate
+      backend <- headlessBackendCreate display
+      backend `shouldNotBe` nullPtr
+      backendStart backend `shouldReturn` True
+      made <- outputCreate backend display 1280 720
+      made `shouldSatisfy` (/= Nothing)
+      forM_ made $ \output -> do
+        outputResize output 1920 1080 `shouldReturn` True
+        outputResize output 800 600 `shouldReturn` True
+      displayAddSocketAuto display >>= (`shouldSatisfy` maybe False (not . null))
+      loop <- displayGetEventLoop display
+      eventLoopDispatch loop 0 `shouldReturn` 0
+      backendDestroy backend
+      displayDestroy display

@@ -65,6 +65,7 @@ import Godot.Variant (Variant (VariantString))
 import System.Environment (lookupEnv)
 import Wlroots.Buffer
 import Wlroots.Compositor
+import Wlroots.Output
 import Wlroots.Seat
 import Wlroots.Wayland
 import Wlroots.XdgShell
@@ -133,7 +134,12 @@ data World = World
     importWorks :: IORef Bool,
     -- | Whether DMA-BUFs are always copied (GDCOMPOSITOR_DMABUF=copy), which is a
     -- way to find out whether the import is at fault
-    copyOnly :: Bool
+    copyOnly :: Bool,
+    -- | Makes the output which tells the clients how large the screen is
+    backend :: Ptr Backend,
+    output :: Maybe (Ptr Output),
+    -- | The size which the clients have been told
+    outputSize :: IORef (Int, Int)
   }
 
 data Node = Node
@@ -216,6 +222,16 @@ start ctx object = do
   keyboardPtr <- keyboardCreate seatPtr
   socket <- displayAddSocketAuto displayPtr
   loopPtr <- displayGetEventLoop displayPtr
+  -- Many clients refuse to start without an output, which tells them how large the
+  -- screen is. It is as large as the game, and nothing is drawn on it.
+  Rect2 _ (Vector2 screenWidth screenHeight) <- canvasItemGetViewportRect ctx object
+  let size = (max 1 (round screenWidth), max 1 (round screenHeight))
+  backendPtr <- headlessBackendCreate displayPtr
+  _ <- backendStart backendPtr
+  madeOutput <- uncurry (outputCreate backendPtr displayPtr) size
+  when (isNothing madeOutput) $
+    say ctx "[gdcompositor] Could not make an output; clients which need one will not start"
+  sizeRef <- newIORef size
   mode <- lookupEnv "GDCOMPOSITOR_DMABUF"
   when (mode == Just "copy") $
     say ctx "[gdcompositor] GDCOMPOSITOR_DMABUF=copy: DMA-BUFs are copied through the CPU, not imported"
@@ -230,6 +246,9 @@ start ctx object = do
       <*> newIORef 0
       <*> newIORef (isRight probe)
       <*> pure (mode == Just "copy")
+      <*> pure backendPtr
+      <*> pure madeOutput
+      <*> pure sizeRef
   signal <- xdgShellNewToplevel shell
   listener <- listen signal (newToplevel created)
   writeIORef (shellListener created) (Just listener)
@@ -254,6 +273,7 @@ stop node = do
     -- while the buffers still have their clients
     drainGraveyard (presenter w)
     keyboardDestroy (keyboard w)
+    backendDestroy (backend w)
     displayDestroyClients (display w)
     displayDestroy (display w)
 
@@ -262,6 +282,7 @@ process node delta = do
   current <- readIORef (world node)
   forM_ current $ \w -> do
     modifyIORef' (clock w) (+ round (delta * 1000))
+    syncOutput w
     _ <- eventLoopDispatch (loop w) 0
     ws <- readIORef (windows w)
     visible <- visibleWindows w ws
@@ -393,6 +414,9 @@ focusWindow w window = do
 dropView :: World -> Window -> IO ()
 dropView w window = do
   view <- readIORef (windowView window)
+  -- The texture of the sprite lets go of the images first, so that Godot has no
+  -- views of them left to free when they are freed
+  forM_ view $ \shown -> texture2DRDSetTextureRdRid (context w) (viewTexture shown) (RID 0)
   forM_ (view >>= viewRing) (destroyRing (presenter w))
   writeIORef (windowView window) Nothing
   imports <- readIORef (windowImports window)
@@ -721,3 +745,15 @@ opaqueMaterialOf w = do
       shaderMaterialSetShader ctx material shader
       writeIORef (opaqueMaterial w) (Just material)
       pure material
+
+-- Output ----------------------------------------------------------------------
+
+-- | Tells the clients when the game has been given another size.
+syncOutput :: World -> IO ()
+syncOutput w = forM_ (output w) $ \made -> do
+  Rect2 _ (Vector2 width height) <- canvasItemGetViewportRect (context w) (parent w)
+  let size = (max 1 (round width), max 1 (round height))
+  known <- readIORef (outputSize w)
+  when (size /= known) $ do
+    changed <- uncurry (outputResize made) size
+    when changed $ writeIORef (outputSize w) size

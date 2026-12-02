@@ -39,6 +39,8 @@ Wayland session which runs Godot itself has taken `wayland-0`.
 - Takes the pixels of a client in shared memory, and the DMA-BUFs of a client
   which draws with the GPU. A DMA-BUF is not copied: the GPU of Godot reads the
   memory of the client.
+- Gives the clients an output as large as the game, which follows its size, because
+  many clients (foot, for one) refuse to start without one. Nothing is drawn on it.
 - Hands the pointer, the buttons, the wheel and the keys to the clients. The keys
   are the physical ones, and the keymap is the default one (US).
 - Lets the clients draw their next frame once per frame of the game, except for
@@ -48,9 +50,11 @@ Wayland session which runs Godot itself has taken `wayland-0`.
 
 ## What it does not do
 
-- Move, resize, minimize or close windows. There are no decorations, and no
-  outputs, so clients do not learn how large the screen is.
+- Move, resize, minimize or close windows. There are no decorations.
 - Text input beyond the keymap, clipboard, drag and drop, and popups of menus.
+- Subsurfaces. A client which draws its content in one shows an empty window:
+  Firefox does, and so does anything of GTK which puts its content in a
+  subsurface. Terminals (foot, alacritty) and the demos work.
 - Alpha: the pixels are handed to Godot as they are, although Wayland uses
   premultiplied alpha, so soft edges of translucent windows come out slightly
   wrong.
@@ -107,7 +111,8 @@ keeps with it has signaled (it is read as a sync file); until then the frame is
 tried again with the next one. The other way round, Godot does not tell the
 client when its GPU is done with a buffer, so the compositor holds a replaced
 buffer for two frames, which is how many frames Godot keeps in flight; holding it
-longer slows a client which has only three buffers. The AMD driver orders the
+longer slows a client which has few buffers: one with three draws at the full rate
+of Godot, and one with two at half of it. The AMD driver orders the
 client's writes after those reads itself, and that is not guaranteed elsewhere.
 
 When the node starts, it exports a buffer on the GPU of Godot and imports it

@@ -12,6 +12,8 @@
 #include <time.h>
 #include <xkbcommon/xkbcommon.h>
 
+#include <wlr/backend.h>
+#include <wlr/backend/headless.h>
 #include <wlr/interfaces/wlr_keyboard.h>
 #include <pixman.h>
 #include <wlr/render/drm_format_set.h>
@@ -23,6 +25,7 @@
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_linux_dmabuf_v1.h>
+#include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_shm.h>
 #include <wlr/types/wlr_subcompositor.h>
@@ -431,4 +434,43 @@ struct wlr_linux_dmabuf_v1 *hswlr_linux_dmabuf_create(struct wl_display *display
 // The signal of a buffer which is emitted when it is destroyed.
 struct wl_signal *hswlr_buffer_destroy(struct wlr_buffer *buffer) {
   return &buffer->events.destroy;
+}
+
+// Outputs -----------------------------------------------------------------------
+//
+// An output gives the clients a wl_output, which many of them refuse to start
+// without. Nothing is drawn on it: it only tells the clients how large the screen
+// is.
+
+struct wlr_backend *hswlr_headless_backend_create(struct wl_display *display) {
+  return wlr_headless_backend_create(wl_display_get_event_loop(display));
+}
+
+static int hswlr_output_set_mode(struct wlr_output *output, int width, int height) {
+  struct wlr_output_state state;
+  wlr_output_state_init(&state);
+  wlr_output_state_set_enabled(&state, true);
+  wlr_output_state_set_custom_mode(&state, width, height, 60000);
+  bool ok = wlr_output_commit_state(output, &state);
+  wlr_output_state_finish(&state);
+  return ok;
+}
+
+// Makes an output of the given size, and the wl_output for it. Returns NULL if it
+// cannot be made.
+struct wlr_output *hswlr_output_create(struct wlr_backend *backend,
+                                       struct wl_display *display, int width, int height) {
+  struct wlr_output *output = wlr_headless_add_output(backend, width, height);
+  if (!output)
+    return NULL;
+  if (!hswlr_output_set_mode(output, width, height)) {
+    wlr_output_destroy(output);
+    return NULL;
+  }
+  wlr_output_create_global(output, display);
+  return output;
+}
+
+int hswlr_output_resize(struct wlr_output *output, int width, int height) {
+  return hswlr_output_set_mode(output, width, height);
 }

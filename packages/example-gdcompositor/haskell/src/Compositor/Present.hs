@@ -192,7 +192,7 @@ newRing presenter width height = go ringLength []
 
 giveUp :: Presenter -> Slot -> IO ()
 giveUp presenter slot = do
-  renderingDeviceFreeRid (context presenter) (device presenter) (slotTexture slot)
+  freeTexture presenter (slotTexture slot)
   bury presenter imageFrames (destroyImage (slotImage slot))
 
 -- | Gives the images up. Godot may be drawing with them for a few frames more.
@@ -275,10 +275,23 @@ importBuffer presenter attributes =
 -- | Gives the image up. Godot may be drawing with it for a few frames more.
 freeImported :: Presenter -> Imported -> IO ()
 freeImported presenter imported = do
-  renderingDeviceFreeRid (context presenter) (device presenter) (importedTexture imported)
+  freeTexture presenter (importedTexture imported)
   bury presenter imageFrames (destroyImage (importedImage imported))
 
 -- | Lets go of the lock on a buffer once the frames which may still read it are
 -- over.
 unlockLater :: Presenter -> Ptr Buffer -> IO ()
 unlockLater presenter buffer = bury presenter bufferFrames (bufferUnlock buffer)
+
+-- | Frees a texture of Godot after the frames which may still use it. Godot makes
+-- views of a texture of its own accord, and frees them when the texture which
+-- stands for it is changed; freeing the texture first would free the views too,
+-- and Godot would then free them a second time, with an error.
+freeTexture :: Presenter -> RID -> IO ()
+freeTexture presenter rid =
+  bury presenter textureFrames (renderingDeviceFreeRid (context presenter) (device presenter) rid)
+
+-- | The frames to wait before a texture is freed, which is enough for Godot to have
+-- let go of it.
+textureFrames :: Int
+textureFrames = 3

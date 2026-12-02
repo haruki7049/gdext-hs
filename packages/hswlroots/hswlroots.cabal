@@ -19,6 +19,7 @@ library
   exposed-modules:
     Wlroots.Buffer
     Wlroots.Compositor
+    Wlroots.Output
     Wlroots.Render
     Wlroots.Seat
     Wlroots.Wayland
