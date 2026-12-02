@@ -71,8 +71,11 @@ onAction action down control = case (action, down) of
   where
     direction a effect =
       (control {directions = a : delete a (directions control), heldFor = 0, repeats = 0}, [effect])
-    release a =
-      (control {directions = delete a (directions control), heldFor = 0, repeats = 0}, [])
+    -- Letting go of an older direction leaves the repeat of the newest one alone.
+    release a
+      | take 1 (directions control) == [a] =
+          (control {directions = delete a (directions control), heldFor = 0, repeats = 0}, [])
+      | otherwise = (control {directions = delete a (directions control)}, [])
 
 -- | Lets time pass: after the delay, the held direction repeats at the rate.
 advance :: Double -> Control -> (Control, [Effect])

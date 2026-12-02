@@ -47,6 +47,9 @@ spec = do
     it "goes back to the first key when the second is let go, with a new delay" $
       play [key leftKey True, key rightKey True, key rightKey False, Time 0.1, Time 0.1]
         `shouldBe` [Do MoveLeft, Do MoveRight, Do MoveLeft]
+    it "keeps repeating the newest key when an older one is let go" $
+      play [key rightKey True, key leftKey True, Time 0.2, key rightKey False, Time 0.05]
+        `shouldBe` [Do MoveRight, Do MoveLeft, Do MoveLeft, Do MoveLeft]
     it "does nothing with time when no key is held" $
       play [Time 1, Time 1] `shouldBe` []
     it "starts the delay again at every press" $
