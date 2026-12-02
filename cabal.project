@@ -4,3 +4,4 @@ packages:
   ./packages/example-gdcompositor/haskell
   ./packages/example-echo-hello/haskell
   ./packages/example-tetris/haskell
+  ./packages/example-vr-sandbox/haskell
