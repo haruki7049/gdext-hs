@@ -17,6 +17,7 @@ library
   import:            warnings
   hs-source-dirs:    src
   exposed-modules:
+    Wlroots.Buffer
     Wlroots.Compositor
     Wlroots.Render
     Wlroots.Seat
@@ -38,9 +39,13 @@ test-suite tests
   hs-source-dirs:     test
   main-is:            Spec.hs
   other-modules:
+    BufferSpec
     CompositorSpec
     WaylandSpec
 
+  c-sources:          test/cbits/test_buffer.c
+  cc-options:         -DWLR_USE_UNSTABLE -Wall -Wextra
+  pkgconfig-depends:  wlroots-0.20, wayland-server, pixman-1
   build-depends:
     , base
     , directory

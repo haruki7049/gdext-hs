@@ -2,17 +2,23 @@
 // and access to the fields of the structs of wlroots.
 
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <xkbcommon/xkbcommon.h>
 
 #include <wlr/interfaces/wlr_keyboard.h>
+#include <pixman.h>
+#include <wlr/render/drm_format_set.h>
 #include <wlr/render/pixman.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/render/wlr_texture.h>
+#include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_keyboard.h>
+#include <wlr/types/wlr_linux_dmabuf_v1.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_shm.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_xdg_shell.h>
 
@@ -228,4 +234,141 @@ void hswlr_keyboard_enter(struct hswlr_keyboard *self, struct wlr_surface *surfa
   wlr_seat_keyboard_notify_enter(self->seat, surface, self->keyboard.keycodes,
                                  self->keyboard.num_keycodes,
                                  &self->keyboard.modifiers);
+}
+
+// Buffers, without a renderer ---------------------------------------------------
+//
+// A compositor made without a renderer keeps the buffer of a surface as it is.
+// The program reads the pixels of a shared memory buffer itself, or imports the
+// DMA-BUF into the memory of its own GPU.
+
+#define HSWLR_FORMAT_ARGB8888 0x34325241u
+#define HSWLR_FORMAT_XRGB8888 0x34325258u
+#define HSWLR_MOD_LINEAR 0ull
+
+// The wl_shm global, with the two formats which every client has to support.
+struct wlr_shm *hswlr_shm_create(struct wl_display *display) {
+  static const uint32_t formats[] = {HSWLR_FORMAT_ARGB8888, HSWLR_FORMAT_XRGB8888};
+  return wlr_shm_create(display, 2, formats, 2);
+}
+
+// The buffer which the surface shows, or NULL.
+struct wlr_buffer *hswlr_surface_buffer(struct wlr_surface *surface) {
+  return surface->current.buffer;
+}
+
+void hswlr_buffer_size(struct wlr_buffer *buffer, int *width, int *height) {
+  *width = buffer->width;
+  *height = buffer->height;
+}
+
+// The box around what the last commit has damaged, in pixels of the buffer.
+// Returns 0 if nothing was damaged.
+int hswlr_surface_damage(struct wlr_surface *surface, int *x, int *y, int *width,
+                         int *height) {
+  if (!pixman_region32_not_empty(&surface->buffer_damage))
+    return 0;
+  pixman_box32_t *box = pixman_region32_extents(&surface->buffer_damage);
+  *x = box->x1;
+  *y = box->y1;
+  *width = box->x2 - box->x1;
+  *height = box->y2 - box->y1;
+  return 1;
+}
+
+// Whether the pixels of the surface are all opaque.
+int hswlr_surface_opaque(struct wlr_surface *surface) {
+  pixman_box32_t whole = {0, 0, surface->current.width, surface->current.height};
+  return pixman_region32_contains_rectangle(&surface->opaque_region, &whole) ==
+         PIXMAN_REGION_IN;
+}
+
+// Copies a box of the pixels of a shared memory buffer, as the bytes B, G, R, A
+// of a little-endian ARGB8888 pixel, to the same place in the destination. A
+// format without alpha gets an opaque one.
+int hswlr_buffer_copy_bgra(struct wlr_buffer *buffer, uint8_t *destination,
+                           uint32_t destination_stride, int x, int y, int width,
+                           int height) {
+  void *data;
+  uint32_t format;
+  size_t stride;
+  if (!wlr_buffer_begin_data_ptr_access(buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ,
+                                        &data, &format, &stride))
+    return 0;
+  int ok = 0;
+  if (format == HSWLR_FORMAT_ARGB8888 || format == HSWLR_FORMAT_XRGB8888) {
+    // Clip to the buffer, whatever the client has said
+    if (x < 0) { width += x; x = 0; }
+    if (y < 0) { height += y; y = 0; }
+    if (x + width > buffer->width) width = buffer->width - x;
+    if (y + height > buffer->height) height = buffer->height - y;
+    for (int row = y; row < y + height; row++) {
+      const uint8_t *from = (const uint8_t *)data + (size_t)row * stride + (size_t)x * 4;
+      uint8_t *to = destination + (size_t)row * destination_stride + (size_t)x * 4;
+      if (format == HSWLR_FORMAT_ARGB8888) {
+        memcpy(to, from, (size_t)width * 4);
+      } else {
+        const uint32_t *source = (const uint32_t *)from;
+        uint32_t *target = (uint32_t *)to;
+        for (int column = 0; column < width; column++)
+          target[column] = source[column] | 0xff000000u;
+      }
+    }
+    ok = 1;
+  }
+  wlr_buffer_end_data_ptr_access(buffer);
+  return ok;
+}
+
+// The attributes of a DMA-BUF buffer, as 5 + 3 * 4 numbers: width, height,
+// format, modifier, number of planes, and for every plane the file descriptor,
+// the offset and the stride. The file descriptors belong to the buffer.
+int hswlr_buffer_dmabuf(struct wlr_buffer *buffer, int64_t *out) {
+  struct wlr_dmabuf_attributes attributes;
+  if (!wlr_buffer_get_dmabuf(buffer, &attributes))
+    return 0;
+  out[0] = attributes.width;
+  out[1] = attributes.height;
+  out[2] = attributes.format;
+  out[3] = (int64_t)attributes.modifier;
+  out[4] = attributes.n_planes;
+  for (int i = 0; i < 4; i++) {
+    out[5 + 3 * i] = i < attributes.n_planes ? attributes.fd[i] : -1;
+    out[6 + 3 * i] = i < attributes.n_planes ? attributes.offset[i] : 0;
+    out[7 + 3 * i] = i < attributes.n_planes ? attributes.stride[i] : 0;
+  }
+  return 1;
+}
+
+// Accepts the DMA-BUFs which are one plane of the linear layout, which is what
+// the compositor can show.
+static bool hswlr_dmabuf_check(struct wlr_dmabuf_attributes *attributes, void *data) {
+  (void)data;
+  return attributes->n_planes == 1 && attributes->modifier == HSWLR_MOD_LINEAR;
+}
+
+// The linux-dmabuf-v1 global, which offers ARGB8888 and XRGB8888 in the linear
+// layout, to be allocated on the DRM device with the number `device`.
+struct wlr_linux_dmabuf_v1 *hswlr_linux_dmabuf_create(struct wl_display *display,
+                                                       uint64_t device) {
+  struct wlr_linux_dmabuf_feedback_v1 feedback = {.main_device = (dev_t)device};
+  wl_array_init(&feedback.tranches);
+  struct wlr_linux_dmabuf_feedback_v1_tranche *tranche =
+      wlr_linux_dmabuf_feedback_add_tranche(&feedback);
+  if (!tranche)
+    return NULL;
+  tranche->target_device = (dev_t)device;
+  wlr_drm_format_set_add(&tranche->formats, HSWLR_FORMAT_ARGB8888, HSWLR_MOD_LINEAR);
+  wlr_drm_format_set_add(&tranche->formats, HSWLR_FORMAT_XRGB8888, HSWLR_MOD_LINEAR);
+  struct wlr_linux_dmabuf_v1 *manager =
+      wlr_linux_dmabuf_v1_create(display, 4, &feedback);
+  wlr_linux_dmabuf_feedback_v1_finish(&feedback);
+  if (manager)
+    wlr_linux_dmabuf_v1_set_check_dmabuf_callback(manager, hswlr_dmabuf_check, NULL);
+  return manager;
+}
+
+// The signal of a buffer which is emitted when it is destroyed.
+struct wl_signal *hswlr_buffer_destroy(struct wlr_buffer *buffer) {
+  return &buffer->events.destroy;
 }
