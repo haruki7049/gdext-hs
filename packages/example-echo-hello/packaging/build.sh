@@ -9,6 +9,15 @@ tar -C /repo --exclude=dist-newstyle --exclude=dist-game --exclude=.godot --excl
 project=$work/packages/example-echo-hello
 bin=$project/godot/bin/linux
 
+# cabal solves the dependencies of every package of the project, whatever it is
+# asked to build, so the project of the copy lists only what the game needs. The
+# others (hswlroots and gdcompositor) need libraries which this image does not have.
+cat >"$work/cabal.project" <<'PROJECT'
+packages:
+  ./packages/gdext
+  ./packages/example-echo-hello/haskell
+PROJECT
+
 cd "$project/haskell"
 cabal build all
 plugin=$(cabal list-bin echo-hello:echo-hello-plugin)
