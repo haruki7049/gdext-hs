@@ -30,6 +30,32 @@ WAYLAND_DISPLAY=wayland-1 foot
 The name is the first free one of `wayland-0`, `wayland-1` and so on, so a
 Wayland session which runs Godot itself has taken `wayland-0`.
 
+## Distribution
+
+Build an exported game for Linux x86_64. This requires `podman` on the host.
+
+```sh
+just dist
+```
+
+Ship every file in `dist-game/` together, and start the game with
+`gdcompositor.x86_64`.
+
+- The first run builds the build image, which compiles wlroots 0.20 and the
+  libraries it needs from pinned sources (Debian bookworm has none of them), and
+  downloads Godot and its export templates. That takes a while.
+- The game needs glibc 2.34 or later, and every library but glibc and the Vulkan
+  loader is bundled. The system has to provide:
+  - a Vulkan loader (`libvulkan.so.1`) and a Vulkan driver, which Godot needs anyway,
+  - the keyboard layouts of xkeyboard-config at `/usr/share/X11/xkb` (the package
+    `xkb-data` on Debian and Ubuntu), which the bundled xkbcommon reads. Without
+    them the game crashes.
+- wlroots is built without GPU backends, session and input devices, because only
+  its headless backend and its pixman renderer are used. The GPU is Godot's.
+- Only release builds are exported.
+- License notices of the bundled libraries are not included. Add them before
+  distributing the game.
+
 ## What it does
 
 - Shows every window, at the place where it was mapped, in the order they are
@@ -82,6 +108,7 @@ them.
 | `haskell/src/Compositor/Keymap.hs` | The keys of Godot as the key codes of Linux |
 | `haskell/plugin/Extension.hs` | Entry point: the classes to register |
 | `haskell/test/` | Tests of the keymap and of the visibility |
+| `packaging/` | Container image and script behind `just dist` |
 | `../hswlroots/` | The bindings to wlroots (the protocol, the buffers, the seat, the output) |
 
 The compositor has no renderer of wlroots, so the buffers of the clients stay as

@@ -56,6 +56,14 @@ if [ -n "$unexpected" ]; then
 	exit 1
 fi
 
+# The paths of data which a library has been built with must be the ones of the
+# system the game runs on. The build prefix does not exist there.
+if baked=$(strings -a "$bin"/*.so* | grep -E '/opt/deps/(etc|share/X11)'); then
+	echo "build: a bundled library looks for its data in the build prefix:" >&2
+	echo "$baked" | sort -u >&2
+	exit 1
+fi
+
 # The file names depend on the toolchain, so generate the list here
 {
 	printf '\n[dependencies]\n\nlinux.x86_64 = {\n'

@@ -6,7 +6,7 @@ FROM docker.io/library/haskell:9.12.4-bookworm
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
     bison libexpat1-dev libffi-dev libfontconfig1 libvulkan-dev ninja-build \
-    patchelf pkg-config python3-pip python3-venv unzip xz-utils
+    patchelf pkg-config python3-pip python3-venv unzip xkb-data xz-utils
 
 # The meson of Debian bookworm is too old for wlroots (1.3 is needed)
 RUN python3 -m venv /opt/meson \
@@ -22,6 +22,10 @@ ENV LD_LIBRARY_PATH=/opt/deps/lib
 COPY fetch.sh /usr/local/bin/fetch
 RUN chmod +x /usr/local/bin/fetch
 
+# xkbcommon looks for the keyboard layouts (xkeyboard-config) at the paths it was
+# built with, which have to be the ones of the system the game runs on, not
+# /opt/deps. xkb-data (xkeyboard-config) is installed above for that: its pkg-config
+# file gives the fallback path, which has no option of its own.
 # The libraries only the headless backend and the pixman renderer of wlroots
 # need: no GPU, no session, no input devices. The GPU is Godot's.
 RUN mkdir /tmp/src && cd /tmp/src \
@@ -52,6 +56,8 @@ RUN mkdir /tmp/src && cd /tmp/src \
  && meson setup xkbcommon/build xkbcommon --prefix=/opt/deps --libdir=lib \
       -Denable-tools=false -Denable-x11=false -Denable-wayland=false \
       -Denable-docs=false -Denable-xkbregistry=false \
+      -Dxkb-config-root=/usr/share/X11/xkb -Dxkb-config-extra-path=/etc/xkb \
+      -Dx-locale-root=/usr/share/X11/locale \
  && ninja -C xkbcommon/build install \
  && meson setup pixman/build pixman --prefix=/opt/deps --libdir=lib \
       -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled \
