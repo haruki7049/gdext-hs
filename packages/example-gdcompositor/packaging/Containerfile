@@ -1,0 +1,98 @@
+FROM docker.io/library/haskell:9.12.4-bookworm
+
+# wlroots 0.20 and what it needs are newer than anything of Debian bookworm, so
+# they are built from source below. Debian bookworm is kept as the base on purpose:
+# its glibc is old, and the game runs on every system with a glibc at least as new.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+    bison libexpat1-dev libffi-dev libfontconfig1 libvulkan-dev ninja-build \
+    patchelf pkg-config python3-pip python3-venv unzip xkb-data xz-utils
+
+# The meson of Debian bookworm is too old for wlroots (1.3 is needed)
+RUN python3 -m venv /opt/meson \
+ && /opt/meson/bin/pip install --no-cache-dir meson==1.7.0
+ENV PATH=/opt/meson/bin:/opt/deps/bin:$PATH
+
+# The libraries are installed into /opt/deps, which is where the build of the game
+# finds them. They are linked dynamically and bundled with the game afterwards.
+ENV PKG_CONFIG_PATH=/opt/deps/lib/pkgconfig:/opt/deps/share/pkgconfig
+ENV LD_LIBRARY_PATH=/opt/deps/lib
+
+# Usage: fetch URL SHA256 FILE
+COPY fetch.sh /usr/local/bin/fetch
+RUN chmod +x /usr/local/bin/fetch
+
+# xkbcommon looks for the keyboard layouts (xkeyboard-config) at the paths it was
+# built with, which have to be the ones of the system the game runs on, not
+# /opt/deps. xkb-data (xkeyboard-config) is installed above for that: its pkg-config
+# file gives the fallback path, which has no option of its own.
+# The libraries only the headless backend and the pixman renderer of wlroots
+# need: no GPU, no session, no input devices. The GPU is Godot's.
+RUN mkdir /tmp/src && cd /tmp/src \
+ && fetch https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz \
+      64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3 wayland.tar \
+ && fetch https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.50/downloads/wayland-protocols-1.50.tar.xz \
+      4460c20cfcf68b994a5ee206ed15fc19ad312f16c96075186e83b0e3f4aa48a5 wayland-protocols.tar \
+ && fetch https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz \
+      ac5e74d157830eb8bee44c6a6bf3ad49774ef0dd2a72bdad74a8f20308b52a95 libdrm.tar \
+ && fetch https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.2.tar.gz \
+      acc4d5f7c3cbba5f9f8d08d8bdbeede84ecede46792f47929aa9321873385528 xkbcommon.tar \
+ && fetch https://www.cairographics.org/releases/pixman-0.46.4.tar.gz \
+      d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c pixman.tar \
+ && fetch https://gitlab.freedesktop.org/wlroots/wlroots/-/releases/0.20.2/downloads/wlroots-0.20.2.tar.gz \
+      80c567d2ed4efb2cfa6b077f22c7a710d9c78ba4e185a75e8694001114af0733 wlroots.tar \
+ && for name in wayland wayland-protocols libdrm xkbcommon pixman wlroots; do \
+      mkdir "$name" && tar -xf "$name.tar" -C "$name" --strip-components=1; \
+    done \
+ && meson setup wayland/build wayland --prefix=/opt/deps --libdir=lib \
+      -Ddocumentation=false -Dtests=false -Ddtd_validation=false \
+ && ninja -C wayland/build install \
+ && meson setup wayland-protocols/build wayland-protocols --prefix=/opt/deps --libdir=lib \
+      -Dtests=false \
+ && ninja -C wayland-protocols/build install \
+ && meson setup libdrm/build libdrm --prefix=/opt/deps --libdir=lib \
+      -Dauto_features=disabled -Dtests=false \
+ && ninja -C libdrm/build install \
+ && meson setup xkbcommon/build xkbcommon --prefix=/opt/deps --libdir=lib \
+      -Denable-tools=false -Denable-x11=false -Denable-wayland=false \
+      -Denable-docs=false -Denable-xkbregistry=false \
+      -Dxkb-config-root=/usr/share/X11/xkb -Dxkb-config-extra-path=/etc/xkb \
+      -Dx-locale-root=/usr/share/X11/locale \
+ && ninja -C xkbcommon/build install \
+ && meson setup pixman/build pixman --prefix=/opt/deps --libdir=lib \
+      -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled \
+ && ninja -C pixman/build install \
+ && meson setup wlroots/build wlroots --prefix=/opt/deps --libdir=lib \
+      -Dbackends= -Drenderers= -Dallocators= -Dsession=disabled -Dxwayland=disabled \
+      -Dcolor-management=disabled -Dlibliftoff=disabled -Dxcb-errors=disabled \
+      -Dexamples=false \
+ && ninja -C wlroots/build install \
+ && cd / && rm -rf /tmp/src
+
+# The cabal-install of the base image is too old for Cabal 3.18
+RUN cd /tmp \
+ && f=cabal-install-3.18.1.0-x86_64-linux-unknown.tar.xz \
+ && curl -fsSLO "https://downloads.haskell.org/~cabal/cabal-install-3.18.1.0/$f" \
+ && echo "c6385c155ff61f792dfed0e8c101004db63f8d8b556dd6c9838f81a012bf28a6  $f" | sha256sum -c \
+ && tar -xJf "$f" -C /usr/local/bin cabal \
+ && rm "$f"
+
+RUN cd /tmp \
+ && base=https://github.com/godotengine/godot/releases/download/4.5.1-stable \
+ && editor=Godot_v4.5.1-stable_linux.x86_64 \
+ && templates=Godot_v4.5.1-stable_export_templates.tpz \
+ && curl -fsSLO "$base/$editor.zip" \
+ && curl -fsSLO "$base/$templates" \
+ && echo "5bccbed65a94b82c7c319fdb15719ee8113a6e503976cc54e16f1c61fe95f3d74e5e40b8449b5bb89ff7f424574c20af01a4f5ef08b389e4dc338b245185b0b9  $editor.zip" | sha512sum -c \
+ && echo "8a65c73541184fbcf1a7afedb37c9c15ed0f3babdaafe36ff47ccc515548ac84bc7563ba5b94c253e6085b121ac608b7e03d35dfc0b2c8c690a646a8755b57e5  $templates" | sha512sum -c \
+ && unzip -q "$editor.zip" \
+ && install -m755 "$editor" /usr/local/bin/godot \
+ && dir=/root/.local/share/godot/export_templates/4.5.1.stable \
+ && mkdir -p "$dir" \
+ && unzip -q -j "$templates" templates/linux_release.x86_64 templates/version.txt -d "$dir" \
+ && rm "$editor" "$editor.zip" "$templates"
+
+RUN cabal --version && cabal update
+
+COPY build.sh /usr/local/bin/build-game
+ENTRYPOINT ["/usr/local/bin/build-game"]
