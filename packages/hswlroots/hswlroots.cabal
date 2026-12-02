@@ -24,6 +24,11 @@ common warnings
 
 library
   import:            warnings
+
+  -- wlroots and Wayland exist on Linux only
+  if !os(linux)
+    buildable: False
+
   hs-source-dirs:    src
   exposed-modules:
     Wlroots.Buffer
@@ -47,6 +52,11 @@ library
 
 test-suite tests
   import:             warnings
+
+  -- wlroots and Wayland exist on Linux only
+  if !os(linux)
+    buildable: False
+
   type:               exitcode-stdio-1.0
   hs-source-dirs:     test
   main-is:            Spec.hs
