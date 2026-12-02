@@ -1,0 +1,66 @@
+cabal-version: 3.14
+name:          tetris
+version:       0.1.0.0
+license:       MIT
+author:        haruki7049
+maintainer:    tontonkirikiri@gmail.com
+build-type:    Simple
+
+common warnings
+  ghc-options: -Wall
+
+foreign-library tetris-plugin
+  import:           warnings
+  type:             native-shared
+  hs-source-dirs:   plugin
+  default-language: Haskell2010
+  ghc-options:      -threaded
+  build-depends:
+    , base
+    , gdext
+    , tetris
+
+  other-modules:    Extension
+
+library
+  import:           warnings
+  hs-source-dirs:   src
+  exposed-modules:
+    Tetris
+    Tetris.Bag
+    Tetris.Board
+    Tetris.Control
+    Tetris.Game
+    Tetris.Input
+    Tetris.Piece
+    Tetris.Smoke
+    Tetris.View
+
+  build-depends:
+    , base
+    , containers
+    , gdext
+
+  default-language: Haskell2010
+
+test-suite tests
+  import:             warnings
+  type:               exitcode-stdio-1.0
+  hs-source-dirs:     test
+  main-is:            Spec.hs
+  other-modules:
+    Tetris.BagSpec
+    Tetris.BoardSpec
+    Tetris.ControlSpec
+    Tetris.GameSpec
+    Tetris.InputSpec
+    Tetris.PieceSpec
+
+  build-depends:
+    , base
+    , containers
+    , hspec
+    , tetris
+
+  build-tool-depends: hspec-discover:hspec-discover
+  default-language:   Haskell2010
