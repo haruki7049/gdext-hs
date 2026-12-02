@@ -30,6 +30,7 @@
         {
           lib,
           pkgs,
+          self',
           ...
         }:
         let
@@ -56,6 +57,19 @@
           ];
         in
         {
+          # Build every package, and run its test suite, in `nix flake check`.
+          # hswlroots and gdcompositor are buildable on Linux only.
+          checks = lib.mapAttrs' (n: v: lib.nameValuePair "build-${n}" v) (
+            lib.filterAttrs (
+              n: _:
+              pkgs.stdenv.hostPlatform.isLinux
+              || !(builtins.elem n [
+                "hswlroots"
+                "gdcompositor"
+              ])
+            ) self'.packages
+          );
+
           treefmt = {
             projectRootFile = ".git/config";
 
@@ -83,16 +97,27 @@
           haskellProjects.default = {
             basePackages = pkgs.haskell.packages.ghc912;
 
-            # No package outputs: the build of gdext runs Godot, so the package is
-            # built in the development shell only.
-            autoWire = [
-              "checks"
-              "devShells"
-            ];
+            # The build of gdext runs Godot to dump the GDExtension API.
+            settings.gdext = {
+              check = true;
+              custom =
+                drv:
+                drv.overrideAttrs (old: {
+                  nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.godotPackages_4_5.godot ];
+                  preBuild = "export HOME=$TMPDIR\n" + (old.preBuild or "");
+                });
+            };
+
+            # The C libraries and tools which hswlroots needs at build time.
+            settings.hswlroots.custom =
+              drv:
+              drv.overrideAttrs (old: {
+                nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ nativeBuildInputs;
+                buildInputs = (old.buildInputs or [ ]) ++ buildInputs;
+              });
 
             devShell = {
               enable = true;
-              hlsCheck.enable = true;
               hoogle = true;
 
               # `setup-depends` of the build-type: Hooks packages
