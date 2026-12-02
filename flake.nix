@@ -63,6 +63,7 @@
             # Haskell
             programs.ormolu.enable = true;
             programs.cabal-fmt.enable = true;
+            programs.hlint.enable = true;
 
             # GitHub Actions
             programs.actionlint.enable = true;
