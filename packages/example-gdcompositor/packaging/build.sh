@@ -9,6 +9,22 @@ tar -C /repo --exclude=dist-newstyle --exclude=dist-game --exclude=.godot --excl
 project=$work/packages/example-gdcompositor
 bin=$project/godot/bin/linux
 
+# cabal solves the dependencies of every package of the project, whatever it is
+# asked to build, so the project of the copy lists only what the game needs. The
+# others have libraries which this image does not have.
+cat >"$work/cabal.project" <<'PROJECT'
+packages:
+  ./packages/gdext
+  ./packages/hswlroots
+  ./packages/example-gdcompositor/haskell
+PROJECT
+# The Cabal 3.18 which the packages need to build themselves (build-type: Hooks)
+# only accepts a newer process than the one of the compiler of the base image, and
+# the solver does not find that by itself once there are two such packages.
+# The development shell has the same version. Every cabal command solves again, so
+# the constraint is part of the project.
+echo "constraints: any.process ==1.6.30.0" >"$work/cabal.project.local"
+
 cd "$project/haskell"
 cabal build all
 plugin=$(cabal list-bin gdcompositor:gdcompositor-plugin)
@@ -28,21 +44,17 @@ for f in "$bin"/*.so*; do patchelf --set-rpath '$ORIGIN' "$f"; done
 # Whatever is left over must come from the host. Say what it is, and fail on
 # anything which is neither glibc nor the Vulkan loader, since the game would not
 # start on a system without it.
+host_libs=$(for f in "$bin"/*.so*; do LD_LIBRARY_PATH='' ldd "$f"; done |
+	awk -v dir="$bin" '/=>/ && index($3, dir "/") != 1 {print $1}' | sort -u)
 echo "Libraries which the host has to provide:"
-unexpected=0
-for f in "$bin"/*.so*; do
-	LD_LIBRARY_PATH='' ldd "$f" | awk '/=>/ && $3 !~ /^\/.*\/godot\/bin\/linux\// {print $1}'
-done | sort -u | while read -r name; do
-	echo "  $name"
-done
-if LD_LIBRARY_PATH='' ldd "$bin/libgdcompositor-plugin.so" | grep -q 'not found'; then
-	LD_LIBRARY_PATH='' ldd "$bin/libgdcompositor-plugin.so" | grep 'not found' >&2
-	unexpected=1
-fi
-[ "$unexpected" = 0 ] || {
-	echo "build: a library is neither bundled nor provided by the host" >&2
+printf '  %s\n' $host_libs
+unexpected=$(printf '%s\n' "$host_libs" |
+	grep -vE '^(libc|libm|librt|libdl|libpthread|libutil|libresolv|libvulkan)\.so' || true)
+if [ -n "$unexpected" ]; then
+	echo "build: neither bundled nor expected from the host:" >&2
+	printf '  %s\n' "$unexpected" >&2
 	exit 1
-}
+fi
 
 # The file names depend on the toolchain, so generate the list here
 {
