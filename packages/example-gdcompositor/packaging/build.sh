@@ -47,7 +47,7 @@ for f in "$bin"/*.so*; do patchelf --set-rpath '$ORIGIN' "$f"; done
 host_libs=$(for f in "$bin"/*.so*; do LD_LIBRARY_PATH='' ldd "$f"; done |
 	awk -v dir="$bin" '/=>/ && index($3, dir "/") != 1 {print $1}' | sort -u)
 echo "Libraries which the host has to provide:"
-printf '  %s\n' $host_libs
+printf '  %s\n' "$host_libs"
 unexpected=$(printf '%s\n' "$host_libs" |
 	grep -vE '^(libc|libm|librt|libdl|libpthread|libutil|libresolv|libvulkan)\.so' || true)
 if [ -n "$unexpected" ]; then
