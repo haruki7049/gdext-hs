@@ -89,8 +89,9 @@ rects game =
       ]
     ghostCells =
       [cellRect c (withAlpha 0.3 (kindColor (pieceKind p))) | let p = ghost game, phase game /= GameOver, c <- onField (cells p)]
+    -- After a block-out the new piece overlaps the stack, so it is not drawn.
     current =
-      [cellRect c (kindColor (pieceKind p)) | let p = piece game, c <- onField (cells p)]
+      [cellRect c (kindColor (pieceKind p)) | let p = piece game, phase game /= GameOver, c <- onField (cells p)]
     onField = filter ((>= Board.hiddenRows) . snd)
     holdBox = maybe [] (miniPiece holdLeft 80 (holdColor game)) (held game)
     nextBoxes =

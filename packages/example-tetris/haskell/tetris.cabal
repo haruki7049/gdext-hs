@@ -55,6 +55,7 @@ test-suite tests
     Tetris.GameSpec
     Tetris.InputSpec
     Tetris.PieceSpec
+    Tetris.ViewSpec
 
   build-depends:
     , base
