@@ -14,8 +14,9 @@ where
 
 import Compositor.Keymap (evdevButton, evdevKey)
 import Compositor.Present
+import Compositor.Visibility (Rect (..), seen)
 import Compositor.Vulkan (initVulkan)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (find, partition)
@@ -24,7 +25,7 @@ import Data.Word (Word32)
 import Foreign.Ptr (Ptr, castPtr, intPtrToPtr, nullPtr)
 import Foreign.Storable (peek, peekElemOff)
 import Godot.Class (ClassSpec (..), Virtual (Virtual), peekDouble)
-import Godot.Classes.C (canvasItemSetZIndex)
+import Godot.Classes.C (canvasItemGetViewportRect, canvasItemSetZIndex)
 import Godot.Classes.I
   ( inputEventIsEcho,
     inputEventIsPressed,
@@ -46,7 +47,7 @@ import Godot.Classes.R
   )
 import Godot.Classes.S (newSprite2D, sprite2DSetCentered, sprite2DSetTexture)
 import Godot.Classes.T (newTexture2DRD, texture2DRDSetTextureRdRid)
-import Godot.Core (Context, Object (..), RID (..), Vector2 (..), borrowedObject)
+import Godot.Core (Context, Object (..), RID (..), Rect2 (..), Vector2 (..), borrowedObject)
 import Godot.Utility (gdPrint)
 import Godot.Variant (Variant (VariantString))
 import Wlroots.Buffer
@@ -210,9 +211,12 @@ process node delta = do
     modifyIORef' (clock w) (+ round (delta * 1000))
     _ <- eventLoopDispatch (loop w) 0
     ws <- readIORef (windows w)
+    visible <- visibleWindows w ws
     forM_ ws $ \window -> do
       mapped <- surfaceMapped (windowSurface window)
-      when mapped $ do
+      -- A window which cannot be seen gets neither its pixels nor a frame, so its
+      -- client stops drawing until it can be seen again
+      when (mapped && windowId window `elem` visible) $ do
         upload w window
         -- Lets the client draw its next frame
         surfaceSendFrameDone (windowSurface window)
@@ -476,3 +480,35 @@ keyPressed w time code pressed = do
   when (isJust focus) $
     forM_ (evdevKey code) $
       \linuxCode -> keyboardKey (keyboard w) time linuxCode pressed
+
+-- Visibility ------------------------------------------------------------------
+
+-- | The size in pixels of what the window shows, if it is known.
+windowSize :: Window -> IO (Maybe (Int, Int))
+windowSize window = do
+  view <- readIORef (windowView window)
+  case view of
+    Just shown -> pure (Just (ringSize (viewRing shown)))
+    Nothing -> readIORef (windowBuffer window) >>= mapM bufferSize
+
+-- | Where the window is, in the coordinates of the game.
+windowPlace :: World -> Window -> IO (Maybe Rect)
+windowPlace w window = do
+  sprite <- readIORef (windowSprite window)
+  size <- windowSize window
+  case (sprite, size) of
+    (Just shown, Just (width, height)) -> do
+      Vector2 x y <- node2DGetPosition (context w) shown
+      pure (Just (Rect (realToFrac x) (realToFrac y) (fromIntegral width) (fromIntegral height)))
+    _ -> pure Nothing
+
+-- | The numbers of the windows which can be seen, given all of them in the order
+-- they are stacked.
+visibleWindows :: World -> [Window] -> IO [Int]
+visibleWindows w ws = do
+  Rect2 (Vector2 x y) (Vector2 width height) <- canvasItemGetViewportRect (context w) (parent w)
+  entries <-
+    forM ws $ \window ->
+      (,) <$> windowPlace w window <*> surfaceOpaque (windowSurface window)
+  let screen = Rect (realToFrac x) (realToFrac y) (realToFrac width) (realToFrac height)
+  pure [windowId window | (window, True) <- zip ws (seen screen entries)]

@@ -38,7 +38,10 @@ Wayland session which runs Godot itself has taken `wayland-0`.
   goes to the window below when a window closes.
 - Hands the pointer, the buttons, the wheel and the keys to the clients. The keys
   are the physical ones, and the keymap is the default one (US).
-- Lets the clients draw their next frame once per frame of the game.
+- Lets the clients draw their next frame once per frame of the game, except for
+  a window which cannot be seen (outside of the screen, or entirely behind one
+  opaque window). Such a window gets neither its pixels nor a frame, so its
+  client stops drawing until the window can be seen again.
 
 ## What it does not do
 
@@ -66,6 +69,7 @@ them.
 | `haskell/src/Compositor.hs` | The node: the windows, the input, and one pass per frame |
 | `haskell/src/Compositor/Present.hs` | The images of a window, and when they may be freed |
 | `haskell/src/Compositor/Vulkan.hs` | The images in Vulkan, through `cbits/gdvk.c` |
+| `haskell/src/Compositor/Visibility.hs` | Which windows can be seen |
 | `haskell/src/Compositor/Keymap.hs` | The keys of Godot as the key codes of Linux |
 | `haskell/plugin/Extension.hs` | Entry point: the classes to register |
 | `../hswlroots/` | The bindings to wlroots |

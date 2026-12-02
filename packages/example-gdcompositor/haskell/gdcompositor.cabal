@@ -29,6 +29,7 @@ library
     Compositor
     Compositor.Keymap
     Compositor.Present
+    Compositor.Visibility
     Compositor.Vulkan
 
   build-depends:
@@ -47,7 +48,10 @@ test-suite tests
   type:               exitcode-stdio-1.0
   hs-source-dirs:     test
   main-is:            Spec.hs
-  other-modules:      KeymapSpec
+  other-modules:
+    KeymapSpec
+    VisibilitySpec
+
   build-depends:
     , base
     , gdcompositor
