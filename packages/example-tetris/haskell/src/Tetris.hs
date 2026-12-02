@@ -45,12 +45,13 @@ import Godot.Classes.I
   )
 import Godot.Classes.L (labelSetHorizontalAlignment, labelSetText, newLabel)
 import Godot.Classes.N (nodeAddChild, nodeGetTree)
-import Godot.Classes.O (objectIsClass, osHasEnvironment, osSingleton)
+import Godot.Classes.O (objectIsClass)
 import Godot.Classes.R (renderingServerSetDefaultClearColor, renderingServerSingleton)
 import Godot.Classes.S (sceneTreeQuit)
 import Godot.Core (Color (..), Context, Object, Rect2 (..), Vector2 (..), borrowedObject)
 import Godot.Utility (gdPrint, gdRandi, gdRandomize)
 import Godot.Variant (Variant (VariantString))
+import System.Environment (lookupEnv)
 import Tetris.Control
 import Tetris.Game
 import Tetris.Input (Raw (..))
@@ -103,8 +104,8 @@ tetris ctx =
 ready :: Context -> Node -> IO ()
 ready ctx node = do
   gdRandomize ctx
-  os <- osSingleton ctx
-  testing <- osHasEnvironment ctx os "TETRIS_SMOKE"
+  -- Only the value 1 turns it on, as TETRIS_SMOKE=0 or an empty one does not mean it.
+  testing <- (== Just "1") <$> lookupEnv "TETRIS_SMOKE"
   -- A fixed seed makes the smoke test the same every time.
   seed <- if testing then pure 12345 else fromIntegral <$> gdRandi ctx
   displayServer <- displayServerSingleton ctx
