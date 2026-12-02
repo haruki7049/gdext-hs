@@ -13,22 +13,20 @@ module Compositor
 where
 
 import Compositor.Keymap (evdevButton, evdevKey)
-import Compositor.Pixels (checkLayout, newByteArray)
+import Compositor.Present
+import Compositor.Vulkan (initVulkan)
 import Control.Monad (forM_, unless, when)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (find, partition)
 import Data.Maybe (isJust)
 import Data.Word (Word32)
-import Foreign.Ptr (Ptr, castPtr)
+import Foreign.Ptr (Ptr, castPtr, intPtrToPtr, nullPtr)
 import Foreign.Storable (peek, peekElemOff)
 import Godot.Class (ClassSpec (..), Virtual (Virtual), peekDouble)
 import Godot.Classes.C (canvasItemSetZIndex)
 import Godot.Classes.I
-  ( imageCreateFromData,
-    imageTextureCreateFromImage,
-    imageTextureUpdate,
-    inputEventIsEcho,
+  ( inputEventIsEcho,
     inputEventIsPressed,
     inputEventKeyGetPhysicalKeycode,
     inputEventMouseButtonGetButtonIndex,
@@ -41,24 +39,28 @@ import Godot.Classes.N
     nodeQueueFree,
   )
 import Godot.Classes.O (objectIsClass)
+import Godot.Classes.R
+  ( renderingDeviceGetDriverResource,
+    renderingServerGetRenderingDevice,
+    renderingServerSingleton,
+  )
 import Godot.Classes.S (newSprite2D, sprite2DSetCentered, sprite2DSetTexture)
-import Godot.Core (Context, Object, Vector2 (..), borrowedObject)
+import Godot.Classes.T (newTexture2DRD, texture2DRDSetTextureRdRid)
+import Godot.Core (Context, Object (..), RID (..), Vector2 (..), borrowedObject)
 import Godot.Utility (gdPrint)
 import Godot.Variant (Variant (VariantString))
-import System.Mem (performMinorGC)
+import Wlroots.Buffer
 import Wlroots.Compositor
-import Wlroots.Render
 import Wlroots.Seat
 import Wlroots.Wayland
 import Wlroots.XdgShell
 
 -- State -----------------------------------------------------------------------
 
--- | The texture of a window, and the size of the buffer it was made from.
-data Texture = Texture
-  { textureObject :: Object,
-    textureWidth :: Int,
-    textureHeight :: Int
+-- | What shows a window: the texture of its sprite, and the images behind it.
+data View = View
+  { viewTexture :: Object,
+    viewRing :: Ring
   }
 
 -- | A window of a client.
@@ -68,7 +70,10 @@ data Window = Window
     windowSurface :: Ptr Surface,
     -- | The sprite which shows the window, while it is mapped
     windowSprite :: IORef (Maybe Object),
-    windowTexture :: IORef (Maybe Texture),
+    windowView :: IORef (Maybe View),
+    -- | The latest buffer of the client, held until it has been copied. wlroots
+    -- lets go of it by itself right after the commit.
+    windowBuffer :: IORef (Maybe (Ptr Buffer)),
     -- | Whether the client has committed something which is not shown yet
     windowDirty :: IORef Bool,
     windowListeners :: IORef [Listener]
@@ -78,9 +83,9 @@ data Window = Window
 data World = World
   { context :: Context,
     parent :: Object,
+    presenter :: Presenter,
     display :: Ptr Display,
     loop :: Ptr EventLoop,
-    renderer :: Ptr Renderer,
     seat :: Ptr Seat,
     keyboard :: Ptr Keyboard,
     shellListener :: IORef (Maybe Listener),
@@ -124,16 +129,38 @@ say ctx text = gdPrint ctx (VariantString text) []
 
 ready :: Context -> Node -> IO ()
 ready ctx node = do
-  checkLayout ctx
   created <- start ctx (self node)
   writeIORef (world node) (Just created)
 
+-- | The device of the GPU which Godot renders with. The images of the windows are
+-- made on it, so the renderer has to be one which uses it (Forward+ or Mobile).
+presenterOf :: Context -> IO Presenter
+presenterOf ctx = do
+  server <- renderingServerSingleton ctx
+  device <- renderingServerGetRenderingDevice ctx server
+  case device of
+    Object pointer _
+      | pointer == nullPtr ->
+          ioError (userError "The compositor needs a Vulkan renderer (Forward+ or Mobile): Godot has no RenderingDevice")
+    _ -> pure ()
+  let handle index = intPtrToPtr . fromIntegral <$> renderingDeviceGetDriverResource ctx device index (RID 0) 0
+  -- DRIVER_RESOURCE_VULKAN_DEVICE, _PHYSICAL_DEVICE and _INSTANCE
+  vkDevice <- handle 0
+  vkPhysical <- handle 1
+  vkInstance <- handle 2
+  failure <- initVulkan vkInstance vkPhysical vkDevice
+  forM_ failure $ \code ->
+    ioError (userError ("Vulkan could not be set up (code " ++ show code ++ ")"))
+  newPresenter ctx device
+
 start :: Context -> Object -> IO World
 start ctx object = do
+  presenterValue <- presenterOf ctx
   displayPtr <- displayCreate
-  rendererPtr <- pixmanRendererCreate
-  _ <- rendererInitWlDisplay rendererPtr displayPtr
-  _ <- compositorCreate displayPtr 6 rendererPtr
+  -- Without a renderer the compositor keeps the buffers of the clients as they
+  -- are, and the program reads them itself.
+  _ <- compositorCreate displayPtr 6 nullPtr
+  _ <- shmCreate displayPtr
   _ <- subcompositorCreate displayPtr
   _ <- dataDeviceManagerCreate displayPtr
   shell <- xdgShellCreate displayPtr 6
@@ -143,7 +170,7 @@ start ctx object = do
   socket <- displayAddSocketAuto displayPtr
   loopPtr <- displayGetEventLoop displayPtr
   created <-
-    World ctx object displayPtr loopPtr rendererPtr seatPtr keyboardPtr
+    World ctx object presenterValue displayPtr loopPtr seatPtr keyboardPtr
       <$> newIORef Nothing
       <*> newIORef []
       <*> newIORef 0
@@ -166,11 +193,15 @@ stop node = do
   forM_ current $ \w -> do
     writeIORef (world node) Nothing
     readIORef (shellListener w) >>= mapM_ unlisten
-    readIORef (windows w) >>= mapM_ (\window -> readIORef (windowListeners window) >>= mapM_ unlisten)
+    ws <- readIORef (windows w)
+    forM_ ws $ \window -> do
+      readIORef (windowListeners window) >>= mapM_ unlisten
+      dropView w window
     keyboardDestroy (keyboard w)
     displayDestroyClients (display w)
     displayDestroy (display w)
-    rendererDestroy (renderer w)
+    -- The images may go once the GPU is done with them
+    drainGraveyard (presenter w)
 
 process :: Node -> Double -> IO ()
 process node delta = do
@@ -186,12 +217,7 @@ process node delta = do
         -- Lets the client draw its next frame
         surfaceSendFrameDone (windowSurface window)
     displayFlushClients (display w)
-    -- The pixels of every frame are held by values of the engine, which are only
-    -- released once the garbage collector has found that Haskell no longer
-    -- refers to them. The collector cannot see their size, so left alone it runs
-    -- too rarely, and the memory of the dead frames piles up (some 3.7 GB at
-    -- 1920x1080). A minor collection is cheap, because little lives in the heap.
-    performMinorGC
+    advanceFrame (presenter w)
 
 -- Windows ---------------------------------------------------------------------
 
@@ -203,6 +229,7 @@ newToplevel w toplevel = do
   window <-
     Window identifier toplevel surface
       <$> newIORef Nothing
+      <*> newIORef Nothing
       <*> newIORef Nothing
       <*> newIORef False
       <*> newIORef []
@@ -220,7 +247,17 @@ onCommit window = do
   -- client choose its size.
   if initial
     then toplevelSetSize (windowToplevel window) 0 0
-    else writeIORef (windowDirty window) True
+    else do
+      -- The images lack what the client has changed
+      damage <- surfaceDamage (windowSurface window)
+      view <- readIORef (windowView window)
+      forM_ ((,) <$> damage <*> view) $ \(box, shown) -> addDamage (viewRing shown) box
+      -- Hold the buffer, which wlroots lets go of after this commit
+      current <- surfaceBuffer (windowSurface window)
+      forM_ current bufferLock
+      releaseBuffer window
+      writeIORef (windowBuffer window) current
+      writeIORef (windowDirty window) True
 
 onMap :: World -> Window -> IO ()
 onMap w window = do
@@ -241,7 +278,7 @@ onUnmap :: World -> Window -> IO ()
 onUnmap w window = do
   readIORef (windowSprite window) >>= mapM_ (nodeQueueFree (context w))
   writeIORef (windowSprite window) Nothing
-  writeIORef (windowTexture window) Nothing
+  dropView w window
   hover <- readIORef (hovered w)
   when (hover == Just (windowId window)) $ do
     pointerClearFocus (seat w)
@@ -285,32 +322,63 @@ focusWindow w window = do
   forM_ (zip [0 ..] ordered) $ \(level, other) ->
     readIORef (windowSprite other) >>= mapM_ (\sprite -> canvasItemSetZIndex (context w) sprite level)
 
+-- | Gives up the images of the window, and the buffer it holds. The texture of
+-- its sprite stays, to be used again.
+dropView :: World -> Window -> IO ()
+dropView w window = do
+  view <- readIORef (windowView window)
+  forM_ view $ \shown -> destroyRing (presenter w) (viewRing shown)
+  writeIORef (windowView window) Nothing
+  releaseBuffer window
+
+-- | Lets go of the buffer which the window holds, so that the client may draw on
+-- it again.
+releaseBuffer :: Window -> IO ()
+releaseBuffer window = do
+  held <- readIORef (windowBuffer window)
+  forM_ held bufferUnlock
+  writeIORef (windowBuffer window) Nothing
+
 -- | Shows what the client has committed.
 upload :: World -> Window -> IO ()
 upload w window = do
   let ctx = context w
   dirty <- readIORef (windowDirty window)
   sprite <- readIORef (windowSprite window)
-  size <- surfaceTextureSize (windowSurface window)
-  case (dirty, sprite, size) of
-    (True, Just shown, Just (width, height)) -> do
-      (pixels, copied) <-
-        newByteArray ctx (width * height * 4) $ \elements ->
-          surfaceReadRgba (windowSurface window) elements (width * 4)
-      when copied $ do
-        -- FORMAT_RGBA8
-        image <- imageCreateFromData ctx (fromIntegral width) (fromIntegral height) False 5 pixels
-        current <- readIORef (windowTexture window)
-        case current of
-          Just texture
-            | textureWidth texture == width && textureHeight texture == height ->
-                imageTextureUpdate ctx (textureObject texture) image
-          _ -> do
-            object <- imageTextureCreateFromImage ctx image
-            sprite2DSetTexture ctx shown object
-            writeIORef (windowTexture window) (Just (Texture object width height))
+  buffer <- readIORef (windowBuffer window)
+  case (dirty, sprite, buffer) of
+    (True, Just shown, Just current) -> do
+      size <- bufferSize current
+      shownView <- viewOf shown size
+      forM_ shownView $ \view -> do
+        texture <- writeRing (viewRing view) current
+        forM_ texture (texture2DRDSetTextureRdRid ctx (viewTexture view))
+      -- The pixels are in the image, so the client may have its buffer back
+      releaseBuffer window
       writeIORef (windowDirty window) False
     _ -> pure ()
+  where
+    -- The view of the window, made again if the client has changed its size
+    viewOf shown (width, height) = do
+      old <- readIORef (windowView window)
+      case old of
+        Just view | ringSize (viewRing view) == (width, height) -> pure old
+        _ -> do
+          forM_ old $ \view -> destroyRing (presenter w) (viewRing view)
+          writeIORef (windowView window) Nothing
+          ring <- newRing (presenter w) width height
+          case ring of
+            Nothing -> pure Nothing
+            Just fresh -> do
+              texture <- case old of
+                Just view -> pure (viewTexture view)
+                Nothing -> do
+                  created <- newTexture2DRD (context w)
+                  sprite2DSetTexture (context w) shown created
+                  pure created
+              let view = View texture fresh
+              writeIORef (windowView window) (Just view)
+              pure (Just view)
 
 -- Input -----------------------------------------------------------------------
 
@@ -324,13 +392,14 @@ windowAt w (Vector2 x y) = do
     go [] = pure Nothing
     go (window : rest) = do
       sprite <- readIORef (windowSprite window)
-      texture <- readIORef (windowTexture window)
-      case (sprite, texture) of
-        (Just shown, Just t) -> do
+      view <- readIORef (windowView window)
+      case (sprite, view) of
+        (Just shown, Just current) -> do
           Vector2 left top <- node2DGetPosition (context w) shown
           let localX = realToFrac (x - left) :: Double
               localY = realToFrac (y - top) :: Double
-          if localX >= 0 && localY >= 0 && localX < fromIntegral (textureWidth t) && localY < fromIntegral (textureHeight t)
+              (width, height) = ringSize (viewRing current)
+          if localX >= 0 && localY >= 0 && localX < fromIntegral width && localY < fromIntegral height
             then pure (Just (window, localX, localY))
             else go rest
         _ -> go rest

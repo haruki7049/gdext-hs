@@ -23,12 +23,13 @@ foreign-library gdcompositor-plugin
   other-modules:    Extension
 
 library
-  import:           warnings
-  hs-source-dirs:   src
+  import:            warnings
+  hs-source-dirs:    src
   exposed-modules:
     Compositor
     Compositor.Keymap
-    Compositor.Pixels
+    Compositor.Present
+    Compositor.Vulkan
 
   build-depends:
     , base
@@ -36,7 +37,10 @@ library
     , gdext
     , hswlroots
 
-  default-language: Haskell2010
+  c-sources:         cbits/gdvk.c
+  cc-options:        -Wall -Wextra
+  pkgconfig-depends: vulkan
+  default-language:  Haskell2010
 
 test-suite tests
   import:             warnings

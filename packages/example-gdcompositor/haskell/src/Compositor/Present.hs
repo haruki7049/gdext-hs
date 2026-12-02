@@ -1,0 +1,213 @@
+{-# LANGUAGE TupleSections #-}
+
+-- | Shows the pixels of a window to Godot without making any object of the engine
+-- for a frame.
+--
+-- A window has a ring of images which live in memory the CPU can write. A commit
+-- of the client is copied into the next image, and that image becomes the texture
+-- of the window. Only the box which the client has damaged is copied, so a window
+-- of which a corner changes costs a corner. The images are shared with Godot as
+-- they are: Godot never copies them, and Haskell never allocates anything of
+-- the size of a frame.
+module Compositor.Present
+  ( -- * The frames
+    Presenter,
+    newPresenter,
+    advanceFrame,
+    drainGraveyard,
+
+    -- * The images of a window
+    Ring,
+    ringSize,
+    newRing,
+    destroyRing,
+    addDamage,
+    writeRing,
+  )
+where
+
+import Compositor.Vulkan
+import Control.Monad (forM_)
+import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import Data.List (partition)
+import Foreign.Ptr (Ptr)
+import Godot.Classes.R
+  ( renderingDeviceFreeRid,
+    renderingDeviceTextureCreateFromExtension,
+  )
+import Godot.Core (Context, Object, RID (..))
+import System.IO (hPutStrLn, stderr)
+import Wlroots.Buffer (Box (..), Buffer, bufferCopyBgra)
+
+-- | What is needed to hand images to Godot.
+data Presenter = Presenter
+  { context :: Context,
+    -- | The @RenderingDevice@ of Godot
+    device :: Object,
+    frame :: IORef Int,
+    -- | Things to free, with the frame from which they may be freed
+    graveyard :: IORef [(Int, IO ())]
+  }
+
+newPresenter :: Context -> Object -> IO Presenter
+newPresenter ctx rd = Presenter ctx rd <$> newIORef 0 <*> newIORef []
+
+-- | The frames which Godot may still be drawing with an image, after it has been
+-- given up. Godot keeps a few frames in flight, and frees its own textures with a
+-- delay as well.
+framesInFlight :: Int
+framesInFlight = 8
+
+-- | Call it once per frame: frees what has been given up long enough ago.
+advanceFrame :: Presenter -> IO ()
+advanceFrame presenter = do
+  now <- atomicModifyIORef' (frame presenter) (\n -> (n + 1, n + 1))
+  due <- atomicModifyIORef' (graveyard presenter) $ \entries ->
+    let (ready, later) = partition ((<= now) . fst) entries in (later, map snd ready)
+  sequence_ due
+
+-- | Runs the action once the frames which may still use the thing are over.
+bury :: Presenter -> IO () -> IO ()
+bury presenter action = do
+  now <- readIORef (frame presenter)
+  modifyIORef' (graveyard presenter) ((now + framesInFlight, action) :)
+
+-- | Frees everything which was given up, whatever the frame. Waits for the GPU
+-- first.
+drainGraveyard :: Presenter -> IO ()
+drainGraveyard presenter = do
+  waitIdle
+  entries <- atomicModifyIORef' (graveyard presenter) ([],)
+  mapM_ snd entries
+
+-- Rings -----------------------------------------------------------------------
+
+-- | An image, and the texture which Godot has made of it.
+data Slot = Slot
+  { slotImage :: Image,
+    slotTexture :: RID
+  }
+
+-- | What an image lacks to show the latest frame of the client.
+data Pending = Clean | Dirty Box
+
+data Ring = Ring
+  { ringWidth :: Int,
+    ringHeight :: Int,
+    ringSlots :: [Slot],
+    -- | The slot which is written next
+    ringNext :: IORef Int,
+    ringPending :: IORef [Pending]
+  }
+
+-- | The width and the height in pixels of the images.
+ringSize :: Ring -> (Int, Int)
+ringSize ring = (ringWidth ring, ringHeight ring)
+
+-- | The number of images. One is shown, and Godot may be drawing the one before
+-- it, so there have to be more than two for the CPU never to write what the GPU
+-- reads.
+ringLength :: Int
+ringLength = 4
+
+-- | A texture of Godot made of the image, which it samples. The numbers are
+-- @TEXTURE_TYPE_2D@, @DATA_FORMAT_B8G8R8A8_UNORM@, @TEXTURE_SAMPLES_1@, and
+-- @TEXTURE_USAGE_SAMPLING_BIT@ with @TEXTURE_USAGE_CAN_COPY_FROM_BIT@.
+makeTexture :: Presenter -> Image -> Int -> IO (Maybe RID)
+makeTexture presenter image height = do
+  rid <-
+    renderingDeviceTextureCreateFromExtension
+      (context presenter)
+      (device presenter)
+      1
+      43
+      0
+      129
+      (fromIntegral (imageHandle image))
+      (fromIntegral (imageWidth image))
+      (fromIntegral height)
+      1
+      1
+      1
+  pure (if rid == RID 0 then Nothing else Just rid)
+
+makeSlot :: Presenter -> Int -> Int -> IO (Maybe Slot)
+makeSlot presenter width height = do
+  made <- newHostImage width height
+  case made of
+    Left code -> do
+      complain ("an image of " ++ show width ++ "x" ++ show height ++ " could not be made (code " ++ show code ++ ")")
+      pure Nothing
+    Right image -> do
+      texture <- makeTexture presenter image height
+      case texture of
+        Nothing -> do
+          complain "Godot would not make a texture of an image"
+          destroyImage image
+          pure Nothing
+        Just rid -> pure (Just (Slot image rid))
+
+complain :: String -> IO ()
+complain reason = hPutStrLn stderr ("[gdcompositor] " ++ reason)
+
+-- | The images for a window of the given size, all of them lacking everything.
+-- Nothing if there is not memory for them.
+newRing :: Presenter -> Int -> Int -> IO (Maybe Ring)
+newRing presenter width height = go ringLength []
+  where
+    go 0 slots = do
+      next <- newIORef 0
+      pending <- newIORef (replicate ringLength (Dirty (Box 0 0 width height)))
+      pure (Just (Ring width height (reverse slots) next pending))
+    go n slots = do
+      made <- makeSlot presenter width height
+      case made of
+        Just slot -> go (n - 1 :: Int) (slot : slots)
+        Nothing -> do
+          forM_ slots (giveUp presenter)
+          pure Nothing
+
+giveUp :: Presenter -> Slot -> IO ()
+giveUp presenter slot = do
+  renderingDeviceFreeRid (context presenter) (device presenter) (slotTexture slot)
+  bury presenter (destroyImage (slotImage slot))
+
+-- | Gives the images up. Godot may be drawing with them for a few frames more.
+destroyRing :: Presenter -> Ring -> IO ()
+destroyRing presenter ring = forM_ (ringSlots ring) (giveUp presenter)
+
+-- | The box which holds both.
+union :: Box -> Box -> Box
+union (Box x1 y1 w1 h1) (Box x2 y2 w2 h2) = Box left top (right - left) (bottom - top)
+  where
+    left = min x1 x2
+    top = min y1 y2
+    right = max (x1 + w1) (x2 + w2)
+    bottom = max (y1 + h1) (y2 + h2)
+
+-- | Notes that the client has changed the box. Every image lacks it now.
+addDamage :: Ring -> Box -> IO ()
+addDamage ring box = modifyIORef' (ringPending ring) (map add)
+  where
+    add Clean = Dirty box
+    add (Dirty old) = Dirty (old `union` box)
+
+-- | Brings the next image up to date with the buffer, which holds the latest
+-- frame, and returns its texture to show. Nothing if the frame has changed
+-- nothing, or the buffer cannot be read.
+writeRing :: Ring -> Ptr Buffer -> IO (Maybe RID)
+writeRing ring buffer = do
+  index <- readIORef (ringNext ring)
+  pending <- readIORef (ringPending ring)
+  case pending !! index of
+    Clean -> pure Nothing
+    Dirty box -> do
+      let slot = ringSlots ring !! index
+          image = slotImage slot
+      copied <- bufferCopyBgra buffer (imagePixels image) (imagePitch image) box
+      if not copied
+        then pure Nothing
+        else do
+          writeIORef (ringPending ring) (zipWith (\i p -> if i == index then Clean else p) [0 ..] pending)
+          writeIORef (ringNext ring) ((index + 1) `mod` ringLength)
+          pure (Just (slotTexture slot))

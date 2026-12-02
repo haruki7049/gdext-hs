@@ -40,12 +40,15 @@
             pkgs.pkg-config # Finds the C libraries behind hswlroots
           ];
 
-          # C libraries of hswlroots
+          # C libraries of hswlroots, and of the images which example-gdcompositor makes
+          # with Vulkan
           buildInputs = [
             pkgs.wlroots
             pkgs.wayland
             pkgs.libxkbcommon
             pkgs.pixman
+            pkgs.vulkan-headers
+            pkgs.vulkan-loader
           ];
         in
         {
