@@ -1,0 +1,36 @@
+src := shell("cabal list-bin tetris:tetris-plugin")
+
+build: && install-plugin
+    cabal build all
+
+[linux]
+install-plugin:
+    cp {{src}} ./godot/bin/linux
+
+# Also bundles the libraries the plugin needs, and signs them.
+[macos]
+install-plugin:
+    ./packaging/bundle-macos.sh {{src}} ./godot/bin/macos
+
+# Godot of nixpkgs crashes on macOS with the default Metal renderer.
+renderer := if os() == "macos" { "--rendering-driver opengl3" } else { "" }
+
+run: build
+    godot --path ./godot {{renderer}}
+
+# Import the project, which is required once after a fresh checkout.
+# Without the extension list, Godot crashes on the first import of a project
+# whose extension registers a class (godotengine/godot#111645).
+import: build
+    mkdir -p ./godot/.godot
+    echo 'res://tetris.gdextension' > ./godot/.godot/extension_list.cfg
+    godot --headless --path ./godot --import
+
+# Plays a scripted game through the real input path of the engine, without a
+# window, and exits with 0 if it went as expected.
+smoke: build
+    TETRIS_SMOKE=1 godot --headless --path ./godot --quit-after 100000
+
+# The same as `smoke`, in a window you can watch.
+smoke-window: build
+    TETRIS_SMOKE=1 godot --path ./godot {{renderer}}
