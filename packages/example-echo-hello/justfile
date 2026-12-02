@@ -1,12 +1,22 @@
-os := os() # It may be "linux", "macos", "windows"
 src := shell("cabal list-bin echo-hello:echo-hello-plugin")
 
-build:
+build: && install-plugin
     cabal build all
-    cp {{src}} ./godot/bin/{{os}}
+
+[linux]
+install-plugin:
+    cp {{src}} ./godot/bin/linux
+
+# Also bundles the libraries the plugin needs, and signs them.
+[macos]
+install-plugin:
+    ./packaging/bundle-macos.sh {{src}} ./godot/bin/macos
+
+# Godot of nixpkgs crashes on macOS with the default Metal renderer.
+renderer := if os() == "macos" { "--rendering-driver opengl3" } else { "" }
 
 run: build
-	godot --path ./godot
+	godot --path ./godot {{renderer}}
 
 # Import the project, which is required once after a fresh checkout.
 # Without the extension list, Godot crashes on the first import of a project
