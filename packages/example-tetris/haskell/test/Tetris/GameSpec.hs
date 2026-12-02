@@ -164,6 +164,10 @@ spec = do
           firstLock = length (takeWhile (not . locked) states)
       firstLock `shouldSatisfy` (>= maxLockResets)
       firstLock `shouldSatisfy` (<= maxLockResets + 3)
+    it "does not postpone the lock by turning an O piece, which does not change" $ do
+      let g = update 0.3 fresh {piece = ghost fresh {piece = spawn O}}
+      command RotateCW g `shouldBe'` g
+      lockResets (command RotateCCW g) `shouldBe` 0
     it "locks at once when the piece is dropped by hand" $
       locked (command HardDrop fresh) `shouldBe` True
   describe "holding" $ do

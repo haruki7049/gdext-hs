@@ -159,8 +159,9 @@ tryMove dx game
 
 tryRotate :: (Piece -> [Piece]) -> Game -> Game
 tryRotate turn game = case filter (fitsPiece game) (turn (piece game)) of
-  p : _ -> afterMove game {piece = p}
-  [] -> game
+  -- A piece which looks the same after the turn (@O@) is not moved at all.
+  p : _ | p /= piece game -> afterMove game {piece = p}
+  _ -> game
 
 -- | Postpones the lock after a move of a resting piece, as often as allowed.
 afterMove :: Game -> Game
