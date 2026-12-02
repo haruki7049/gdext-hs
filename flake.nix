@@ -37,13 +37,14 @@
             pkgs.godotPackages_4_5.godot # Godot
             pkgs.nil # Nix LSP
             pkgs.just # Just task runner
+          ] ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
             pkgs.pkg-config # Finds the C libraries behind hswlroots
             pkgs.wayland-scanner # Generates the header of xdg_shell at build time
           ];
 
           # C libraries of hswlroots, and of the images which example-gdcompositor makes
           # with Vulkan
-          buildInputs = [
+          buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux[
             pkgs.wlroots
             pkgs.wayland
             pkgs.wayland-protocols # The XML of xdg_shell
