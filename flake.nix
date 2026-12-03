@@ -122,7 +122,7 @@
               hoogle = true;
 
               # `setup-depends` of the build-type: Hooks packages
-              extraLibraries = hp: { inherit (hp) aeson Cabal-hooks; };
+              extraLibraries = hp: { inherit (hp) aeson Cabal-hooks cryptohash-sha256; };
 
               tools = hp: {
                 hspec-discover = hp.hspec-discover; # Hspec test discover & runner tool

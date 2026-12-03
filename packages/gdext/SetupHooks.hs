@@ -10,6 +10,9 @@
 --
 -- Every output goes to the library's autogen directory under @dist-newstyle@,
 -- which Cabal already puts on the C include path.
+--
+-- A replaced executable is noticed by its hash, and the compiled results of
+-- earlier ones are reused (see @ObjectCache.hs@).
 module SetupHooks (setupHooks) where
 
 import qualified Codegen
@@ -17,7 +20,9 @@ import Control.Monad (filterM, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (isSuffixOf)
 import Data.List.NonEmpty (NonEmpty (..))
+import qualified Distribution.ModuleName as ModuleName
 import Distribution.Simple.SetupHooks
+import qualified ObjectCache
 import System.Directory
   ( doesDirectoryExist,
     doesFileExist,
@@ -42,13 +47,16 @@ setupHooks =
     }
 
 -- | Argument of the dump. Cabal re-runs the rule whenever this value
--- differs from the one of the previous build, e.g. after a Godot upgrade.
+-- differs from the one of the previous build, e.g. after a Godot upgrade or a
+-- rebuild of the executable.
 type DumpInput =
   ( FilePath, -- Godot executable
     String, -- Godot version
+    String, -- hash of the Godot executable
     FilePath, -- output directory
     FilePath, -- build directory of the component
-    [FilePath] -- C sources of the component
+    [FilePath], -- C sources of the component
+    [FilePath] -- modules of the component, as paths without an extension
   )
 
 -- | The generated Haskell module. Cabal runs a pre-build rule only if one of its
@@ -85,18 +93,22 @@ gdextensionRules PreBuildComponentInputs {localBuildInfo = lbi, targetInfo = tar
           autogenDir = autogenComponentModulesDir lbi clbi
       godot <- liftIO findGodot
       version <- liftIO (takeWhile (/= '\n') <$> readProcess godot ["--version"] "")
+      hash <- liftIO (ObjectCache.hashExecutable godot)
       let input :: DumpInput
           input =
             ( godot,
               version,
+              hash,
               interpretSymbolicPathLBI lbi autogenDir,
               interpretSymbolicPathLBI lbi (componentBuildDir lbi clbi),
-              map getSymbolicPath (cSources (libBuildInfo lib))
+              map getSymbolicPath (cSources (libBuildInfo lib)),
+              map ModuleName.toFilePath (exposedModules lib ++ otherModules (libBuildInfo lib))
             )
           output = Location autogenDir . makeRelativePathEx
       -- cabal-install skips the build, including these rules, while no monitored
       -- file changes. A monitor on a file that never exists is always considered
-      -- changed, so a new Godot version or GODOT value is noticed on every build.
+      -- changed, so a replaced executable or a new GODOT value is noticed on
+      -- every build.
       addRuleMonitors [monitorFileExistence ".always-check-godot-version"]
       -- A change of the generator alone would not re-run its rule, so its
       -- source is a part of the argument.
@@ -133,7 +145,7 @@ findGodot = do
     Nothing -> fail ("Godot executable not found: " ++ name)
 
 dump :: DumpInput -> IO ()
-dump (godot, version, outDir, buildDir, cSourcePaths) = do
+dump (godot, version, hash, outDir, buildDir, cSourcePaths, modulePaths) = do
   -- Remove old outputs so that a failed run cannot leave stale files behind.
   mapM_ (removePathForcibly . (outDir FP.</>)) (versionModule : dumpedFiles)
   -- Cabal only compares a C source with its object file, not with the headers it
@@ -153,6 +165,8 @@ dump (godot, version, outDir, buildDir, cSourcePaths) = do
         "godotVersion :: String",
         "godotVersion = " ++ show version
       ]
+  -- Only after a successful dump, which the objects have to match.
+  ObjectCache.switchObjects buildDir modulePaths hash
 
 -- | Recursively remove the object files built from the given C sources.
 removeObjects :: FilePath -> [FilePath] -> IO ()
