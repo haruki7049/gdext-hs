@@ -28,26 +28,30 @@ modules = ["Godot" </> "Core", "GodotVersion"]
 
 spec :: Spec
 spec = do
-  describe "hashExecutable" $ do
-    it "is the SHA-256 of the contents" $
+  describe "hashFiles" $ do
+    it "depends only on the contents" $
       withDirectory $ \dir -> do
-        put (dir </> "godot") "abc"
-        hashExecutable (dir </> "godot")
-          `shouldReturn` "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        put (dir </> "a" </> "api") "api"
+        put (dir </> "b" </> "other") "api"
+        expected <- hashFiles [dir </> "a" </> "api"]
+        hashFiles [dir </> "b" </> "other"] `shouldReturn` expected
 
-    it "reads the target of a symbolic link" $
+    it "changes with the contents of any file" $
       withDirectory $ \dir -> do
-        put (dir </> "real") "abc"
-        createFileLink (dir </> "real") (dir </> "godot")
-        expected <- hashExecutable (dir </> "real")
-        hashExecutable (dir </> "godot") `shouldReturn` expected
+        put (dir </> "header") "header"
+        put (dir </> "api") "first"
+        first <- hashFiles [dir </> "header", dir </> "api"]
+        put (dir </> "api") "second"
+        hashFiles [dir </> "header", dir </> "api"] >>= (`shouldNotBe` first)
 
-    it "changes when the executable is replaced" $
+    it "depends on where one file ends" $
       withDirectory $ \dir -> do
-        put (dir </> "godot") "first"
-        first <- hashExecutable (dir </> "godot")
-        put (dir </> "godot") "second"
-        hashExecutable (dir </> "godot") >>= (`shouldNotBe` first)
+        put (dir </> "header") "ab"
+        put (dir </> "api") "c"
+        first <- hashFiles [dir </> "header", dir </> "api"]
+        put (dir </> "header") "a"
+        put (dir </> "api") "bc"
+        hashFiles [dir </> "header", dir </> "api"] >>= (`shouldNotBe` first)
 
   describe "switchObjects" $ do
     it "puts back the results of a key, with their modification times" $

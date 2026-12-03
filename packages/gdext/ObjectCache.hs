@@ -1,23 +1,24 @@
 -- | Reuse of compiled bindings between Godot executables, used by the build
 -- hooks of @gdext@ (see @SetupHooks.hs@).
 --
--- Switching the executable regenerates the bindings, and GHC would overwrite
--- the results of the previous one. Those are kept in @godot-cache@ below the
--- build directory of the library, per hash of the executable, and put back when
--- that executable is used again. GHC checks whatever is put back like its own
--- results, and compiles again what does not fit.
+-- Switching to an executable with another dump regenerates the bindings, and
+-- GHC would overwrite the results of the previous one. Those are kept in
+-- @godot-cache@ below the build directory of the library, per hash of the dump,
+-- and put back when that dump appears again. GHC checks whatever is put back
+-- like its own results, and compiles again what does not fit.
 --
 -- Nothing is ever evicted.
-module ObjectCache (hashExecutable, switchObjects) where
+module ObjectCache (hashFiles, switchObjects) where
 
-import Control.Monad (filterM, forM_, when)
+import Control.Exception (evaluate)
+import Control.Monad (filterM, forM_, when, (>=>))
 import qualified Crypto.Hash.SHA256 as SHA256
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as Builder
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.ByteString.Lazy.Char8 as BLC
 import System.Directory
-  ( canonicalizePath,
-    copyFileWithMetadata,
+  ( copyFileWithMetadata,
     createDirectoryIfMissing,
     doesDirectoryExist,
     doesFileExist,
@@ -28,15 +29,14 @@ import System.Directory
 import System.FilePath (takeDirectory, (<.>), (</>))
 import System.IO (readFile')
 
--- | The SHA-256, in hexadecimal, of the file which a path leads to through any
--- symbolic links. Of a wrapper script, only the script itself is read.
-hashExecutable :: FilePath -> IO String
-hashExecutable path = do
-  contents <- BL.readFile =<< canonicalizePath path
-  let digest = Builder.byteStringHex (SHA256.hashlazy contents)
-  pure $! forced (BLC.unpack (Builder.toLazyByteString digest))
-  where
-    forced text = length text `seq` text
+-- | A SHA-256, in hexadecimal, of the contents of the files, in their order. It
+-- is the hash of their hashes, so that it also depends on where one file ends.
+hashFiles :: [FilePath] -> IO String
+hashFiles paths = do
+  -- Forced at once, which closes the file before it may be written again.
+  digests <- mapM (BL.readFile >=> evaluate . SHA256.hashlazy) paths
+  let digest = Builder.byteStringHex (SHA256.hash (BS.concat digests))
+  pure (BLC.unpack (Builder.toLazyByteString digest))
 
 -- | What GHC writes for a module, in the vanilla, dynamic and profiling ways.
 compiledExtensions :: [String]
