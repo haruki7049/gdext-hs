@@ -6,15 +6,19 @@ author:             haruki7049
 maintainer:         tontonkirikiri@gmail.com
 build-type:         Hooks
 
--- The generator of the bindings, imported by SetupHooks.hs
-extra-source-files: Codegen.hs
+-- Imported by SetupHooks.hs
+extra-source-files:
+  Codegen.hs
+  ObjectCache.hs
 
 custom-setup
   setup-depends:
     , aeson
-    , base         >=4.18 && <5
-    , Cabal        >=3.18 && <3.19
-    , Cabal-hooks  >=3.18 && <3.19
+    , base               >=4.18 && <5
+    , bytestring
+    , Cabal              >=3.18 && <3.19
+    , Cabal-hooks        >=3.18 && <3.19
+    , cryptohash-sha256
     , directory
     , filepath
     , process
@@ -277,16 +281,20 @@ test-suite tests
     HandleSpec
     LifecycleSpec
     MonadSpec
+    ObjectCache
+    ObjectCacheSpec
     Paths_gdext
 
   autogen-modules:  Paths_gdext
 
-  -- The package directory holds Codegen.hs.
+  -- The package directory holds Codegen.hs and ObjectCache.hs.
   hs-source-dirs:   . test
   ghc-options:      -threaded
   build-depends:
     , aeson
     , base
+    , bytestring
+    , cryptohash-sha256
     , directory
     , filepath
     , gdext
