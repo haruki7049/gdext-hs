@@ -58,7 +58,7 @@
         in
         {
           # Build every package, and run its test suite, in `nix flake check`.
-          # hswlroots and gdcompositor are buildable on Linux only.
+          # hswlroots, gdcompositor and vr-sandbox are buildable on Linux only.
           checks = lib.mapAttrs' (n: v: lib.nameValuePair "build-${n}" v) (
             lib.filterAttrs (
               n: _:
@@ -66,6 +66,7 @@
               || !(builtins.elem n [
                 "hswlroots"
                 "gdcompositor"
+                "vr-sandbox"
               ])
             ) self'.packages
           );

@@ -1,0 +1,61 @@
+cabal-version: 3.14
+name:          vr-sandbox
+version:       0.1.0.0
+license:       MIT
+author:        haruki7049
+maintainer:    tontonkirikiri@gmail.com
+build-type:    Simple
+
+common warnings
+  ghc-options: -Wall
+
+-- The example targets PC VR on Linux only
+common linux-only
+  if !os(linux)
+    buildable: False
+
+foreign-library vr-sandbox-plugin
+  import:           warnings, linux-only
+  type:             native-shared
+  hs-source-dirs:   plugin
+  default-language: Haskell2010
+  ghc-options:      -threaded
+  build-depends:
+    , base
+    , gdext
+    , vr-sandbox
+
+  other-modules:    Extension
+
+library
+  import:           warnings, linux-only
+  hs-source-dirs:   src
+  exposed-modules:
+    VrSandbox
+    VrSandbox.Grab
+    VrSandbox.Hand
+    VrSandbox.Smoke
+
+  build-depends:
+    , base
+    , gdext
+
+  default-language: Haskell2010
+
+test-suite tests
+  import:             warnings, linux-only
+  type:               exitcode-stdio-1.0
+  hs-source-dirs:     test
+  main-is:            Spec.hs
+  other-modules:
+    VrSandbox.GrabSpec
+    VrSandbox.HandSpec
+
+  build-depends:
+    , base
+    , gdext
+    , hspec
+    , vr-sandbox
+
+  build-tool-depends: hspec-discover:hspec-discover
+  default-language:   Haskell2010
