@@ -10,7 +10,8 @@ import Control.Monad (forM, forM_, replicateM, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Int (Int64)
 import Foreign.Ptr (nullPtr)
-import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, Virtual (Virtual), getState, modifyState, peekDouble)
+import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, getState, modifyState, virtual)
+import Godot.ClassTags (node3DClass)
 import Godot.Classes.B (baseMaterial3DSetAlbedo, boxMeshSetSize, boxShape3DSetSize, newBoxMesh, newBoxShape3D)
 import Godot.Classes.C (collisionShape3DSetShape, newCollisionShape3D)
 import Godot.Classes.D
@@ -73,6 +74,7 @@ import Godot.Enums.R (RigidBody3DFreezeMode (..))
 import Godot.Enums.X (XRHandTrackerHandJoint (..), XRHandTrackerHandJointFlags (..), XRHandTrackerHandTrackingSource (..), XRPoseTrackingConfidence (..), XRServerTrackerType (..))
 import Godot.Utility (gdPrint)
 import Godot.Variant (Variant (VariantFloat, VariantString))
+import Godot.Virtuals.N (nodeVirtualPhysicsProcess)
 import System.Environment (lookupEnv)
 import VrSandbox.Grab
 import VrSandbox.Hand
@@ -123,13 +125,10 @@ vrSandbox :: ClassSpec Running
 vrSandbox =
   ClassSpec
     { className = "VrSandbox",
-      parentName = "Node3D",
+      parentClass = node3DClass,
       lifecycle = AtReady ready,
       virtuals =
-        [ Virtual "_physics_process" $ \ref arguments -> do
-            delta <- peekDouble arguments
-            physicsProcess ref delta
-        ]
+        [virtual nodeVirtualPhysicsProcess physicsProcess]
     }
 
 -- Dimensions ------------------------------------------------------------------

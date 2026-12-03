@@ -28,10 +28,10 @@ import Data.Either (isRight)
 import Data.List (find, partition)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Word (Word32, Word8)
-import Foreign.Ptr (Ptr, castPtr, intPtrToPtr, nullPtr)
-import Foreign.Storable (peek, peekElemOff)
+import Foreign.Ptr (Ptr, intPtrToPtr, nullPtr)
 import GHC.Clock (getMonotonicTimeNSec)
-import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, Virtual (Virtual), getState, peekDouble, updateState)
+import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, getState, updateState, virtual)
+import Godot.ClassTags (node2DClass)
 import Godot.Classes.C (canvasItemGetViewportRect, canvasItemSetMaterial, canvasItemSetZIndex)
 import Godot.Classes.I
   ( inputEventIsEcho,
@@ -71,6 +71,7 @@ import Godot.Enums.N (NodeInternalMode (..))
 import Godot.Enums.R (RenderingDeviceDriverResource (..))
 import Godot.Utility (gdPrint)
 import Godot.Variant (Variant (VariantString))
+import Godot.Virtuals.N (nodeVirtualExitTree, nodeVirtualInput, nodeVirtualProcess)
 import System.Environment (lookupEnv)
 import UnliftIO.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Wlroots.Buffer
@@ -203,14 +204,12 @@ gdCompositor :: ClassSpec Phase
 gdCompositor =
   ClassSpec
     { className = "GdCompositor",
-      parentName = "Node2D",
+      parentClass = node2DClass,
       lifecycle = AtReady (fmap Running . start),
       virtuals =
-        [ Virtual "_process" $ \ref arguments -> do
-            delta <- peekDouble arguments
-            running ref (process delta),
-          Virtual "_input" $ \ref arguments -> running ref (input arguments),
-          Virtual "_exit_tree" $ \ref _ -> updateState ref (Stopped,) >>= whileRunning stop
+        [ virtual nodeVirtualProcess $ \ref delta -> running ref (process delta),
+          virtual nodeVirtualInput $ \ref event -> running ref (input event),
+          virtual nodeVirtualExitTree $ \ref -> updateState ref (Stopped,) >>= whileRunning stop
         ]
     }
 
@@ -610,11 +609,8 @@ windowAt w (Vector2 x y) = readState w >>= go . reverse . windows
           Nothing -> go rest
       _ -> go rest
 
-input :: Ptr (Ptr ()) -> World -> GodotM ()
-input arguments w = do
-  -- The argument points to the pointer to the event
-  first <- liftIO (peekElemOff arguments 0)
-  event <- borrowedObject <$> liftIO (peek (castPtr first :: Ptr (Ptr ())))
+input :: Object -> World -> GodotM ()
+input event w = do
   motion <- objectIsClass event "InputEventMouseMotion"
   button <- objectIsClass event "InputEventMouseButton"
   key <- objectIsClass event "InputEventKey"

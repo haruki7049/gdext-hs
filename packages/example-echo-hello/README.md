@@ -68,6 +68,8 @@ local Godot executable, under `dist-newstyle`.
 | `Godot.Builtin.A` to `Z` | Functions of the built-in types | `vector2Length` |
 | `Godot.Utility` | Utility functions | `gdRandfRange` |
 | `Godot.Enums.A` to `Z` | Enumerations and the flags of bit fields | `HorizontalAlignmentCenter` |
+| `Godot.Virtuals.A` to `Z` | Virtual methods which a class can implement | `nodeVirtualProcess` |
+| `Godot.ClassTags` | The classes of the engine as parents | `node2DClass` |
 | `Godot.Variant` | The `Variant` type | `VariantString` |
 | `Godot.Types` | `Object`, `Vector2`, `Color` and the other types | `Rect2` |
 
@@ -107,7 +109,21 @@ ready node = do
 - The library keeps the state of a class. With `AtReady` it is made in `_ready`,
   and the virtual methods get a `Ref` to it, which `getState`, `modifyState` and
   `updateState` read and change. Methods which come before `_ready` are
-  `BeforeReady`, and get the object instead.
+  implemented with `beforeReady`, and get the object instead.
+
+- A virtual method is implemented with its description, as in
+  `virtual nodeVirtualProcess process`, where `process` is a
+  `Ref State -> Double -> GodotM ()`. The description fixes the types of the
+  arguments and of the result, and the parent class has to be the one of the
+  method or derived from it, so mistakes do not compile. Objects are passed as
+  `Object`. A call which does not reach an implementation, because there is no
+  state yet or the implementation failed, yields zero, an empty value or a null
+  object.
+
+- Virtual methods with pointers among their arguments or results have no
+  description. `unsafeVirtual` implements them with the raw pointers, and
+  `unsafeEngineClass` names a parent which has no value, such as another class of
+  an extension. Nothing checks either of them.
 
 - `RefCounted` objects and values such as arrays are released automatically.
 

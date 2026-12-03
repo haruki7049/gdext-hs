@@ -188,12 +188,3 @@ not (see above).
 `cabal test gdcompositor:test:tests` runs the tests of the keymap, the
 visibility, the decisions about windows and input, the damage and the graveyard. The rest needs a GPU and a Wayland client, and was checked by running
 the project with clients of Mesa, foot and alacritty.
-
-## Notes on `gdext`
-
-The example uses `gdext` as it is. One thing was not offered by it, and is done
-here instead:
-
-- The argument of a virtual method such as `_input` is a pointer to the pointer
-  to the object. `Compositor` reads it by hand, and wraps it with
-  `borrowedObject`.

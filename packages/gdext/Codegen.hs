@@ -27,6 +27,8 @@ module Codegen
     Utility (..),
     renderClasses,
     renderUtility,
+    renderClassTags,
+    renderVirtuals,
     fieldPrefix,
   )
 where
@@ -47,6 +49,7 @@ import Data.Aeson.Types (Parser)
 import Data.Char (isUpper, toLower, toUpper)
 import Data.List (group, intercalate, isInfixOf, isPrefixOf, sort, sortOn, stripPrefix)
 import Data.List.NonEmpty (NonEmpty (..), toList)
+import Data.Maybe (catMaybes)
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.FilePath (takeDirectory, (</>))
 
@@ -208,7 +211,11 @@ data Class = Class
     classIsRefCounted :: Bool,
     classIsInstantiable :: Bool,
     -- | The methods which can be called, which excludes the virtual ones
-    classMethods :: [Method]
+    classMethods :: [Method],
+    -- | The class it is derived from, which only @Object@ does not have
+    classInherits :: Maybe String,
+    -- | The methods which a derived class can implement
+    classVirtuals :: [Method]
   }
 
 instance FromJSON Class where
@@ -219,8 +226,11 @@ instance FromJSON Class where
       <*> o .: "is_refcounted"
       <*> o .: "is_instantiable"
       <*> (mapM classMethod =<< filterM isCallable methods)
+      <*> o .:? "inherits"
+      <*> (mapM classMethod =<< filterM isVirtual methods)
     where
-      isCallable method = not <$> method .: "is_virtual"
+      isCallable method = not <$> isVirtual method
+      isVirtual method = method .: "is_virtual"
 
       classMethod method =
         Method
@@ -301,6 +311,8 @@ generatedModules =
       ]
     ++ ["Godot" </> "Utility.hs"]
     ++ ["Godot" </> "Enums" </> [letter] ++ ".hs" | letter <- letters]
+    ++ ["Godot" </> "ClassTags.hs"]
+    ++ ["Godot" </> "Virtuals" </> [letter] ++ ".hs" | letter <- letters]
 
 -- | The modules of the functions of built-in types and classes are named after
 -- the first letters of the names of those.
@@ -1159,8 +1171,11 @@ renderUtility api = do
   pure (renderModule api "Godot.Utility" "The utility functions of the engine." functions)
 
 distinct :: [Function] -> Either String ()
-distinct functions =
-  case [name | name : _ : _ <- group (sort (map functionName functions))] of
+distinct = distinctNames . map functionName
+
+distinctNames :: [String] -> Either String ()
+distinctNames names =
+  case [name | name : _ : _ <- group (sort names)] of
     [] -> Right ()
     duplicates -> Left ("Functions with the same name: " ++ unwords duplicates)
 
@@ -1307,6 +1322,8 @@ renderBindings api = do
   classes <- renderClasses api
   utility <- renderUtility api
   enums <- renderEnums api
+  tags <- renderClassTags api
+  virtualModules <- renderVirtuals api
   -- The names have to be distinct across the modules too, as users combine them.
   allFunctions <-
     concat
@@ -1315,8 +1332,226 @@ renderBindings api = do
           concat <$> mapM (classFunctions api) (apiClasses api),
           utilityFunctions api
         ]
-  distinct allFunctions
-  pure ([types, variant] ++ builtins ++ classes ++ [utility] ++ enums)
+  described <- concat <$> mapM (virtualDescriptions api) (apiClasses api)
+  distinctNames
+    ( map functionName allFunctions
+        ++ map descriptionName described
+        ++ map (classValue . className) (apiClasses api)
+    )
+  pure ([types, variant] ++ builtins ++ classes ++ [utility] ++ enums ++ [tags] ++ virtualModules)
+
+-- Godot.ClassTags and Godot.Virtuals -------------------------------------------
+
+-- | The type which stands for a class in the list of a class and its ancestors.
+classTag :: String -> String
+classTag name = name ++ "Tag"
+
+-- | The name of the value for a class as a parent.
+classValue :: String -> String
+classValue name = fieldPrefix name ++ "Class"
+
+-- | The class and those it is derived from, starting with the root.
+ancestry :: Api -> String -> Either String [String]
+ancestry api = go []
+  where
+    go seen name
+      | name `elem` seen = Left ("A class is derived from itself: " ++ name)
+      | otherwise = case [c | c <- apiClasses api, className c == name] of
+          cls : _ -> maybe (Right (name : seen)) (go (name : seen)) (classInherits cls)
+          [] -> Left ("Unknown class " ++ name)
+
+-- | The type which lists the classes, with the given type for the classes
+-- derived from the last one.
+classList :: String -> [String] -> String -> String
+classList qualifier names end =
+  foldr (\name rest -> "(" ++ qualifier ++ classTag name ++ " " ++ rest ++ ")") end names
+
+-- | Renders the module with every class as a parent.
+renderClassTags :: Api -> Either String String
+renderClassTags api = do
+  declarations <- mapM declaration (apiClasses api)
+  let exports =
+        concat [[classTag (className c), classValue (className c)] | c <- apiClasses api]
+  pure . unlines $
+    [ "-- | The classes of the engine as parents of the classes of an extension.",
+      "-- Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
+      "-- Do not edit.",
+      "module Godot.ClassTags",
+      "  ( " ++ intercalate ",\n    " exports,
+      "  )",
+      "where",
+      "",
+      "import Godot.VirtualMethod (EngineClass, unsafeEngineClass)",
+      ""
+    ]
+      ++ concat declarations
+  where
+    declaration cls = do
+      let name = className cls
+      names <- ancestry api name
+      pure
+        [ "data " ++ classTag name ++ " sub",
+          "",
+          classValue name ++ " :: EngineClass " ++ classList "" names "()",
+          classValue name ++ " = unsafeEngineClass " ++ show name,
+          ""
+        ]
+
+-- | The description of a virtual method.
+data Description = Description
+  { descriptionName :: String,
+    descriptionSignature :: String,
+    descriptionLines :: [String]
+  }
+
+-- | The descriptions of the virtual methods of a class. Those with pointers are
+-- left out, as nothing could make sure of what the pointers refer to.
+virtualDescriptions :: Api -> Class -> Either String [Description]
+virtualDescriptions api cls = do
+  chain <- ancestry api (className cls)
+  described <- mapM (describe chain) (classVirtuals cls)
+  pure (catMaybes described)
+  where
+    describe chain m = do
+      kinds <- mapM (kindOf api) (methodArguments m)
+      result <- mapM (kindOf api) (methodReturn m)
+      if any isPointer (kinds ++ maybe [] pure result)
+        then pure Nothing
+        else Just <$> description chain m kinds result
+
+    isPointer RawPointer = True
+    isPointer _ = False
+
+    description chain m kinds result = do
+      writer <- maybe (Right "S.returnNothing result") (resultWriter (methodReturn m)) result
+      let name = fieldPrefix (className cls) ++ "Virtual" ++ camelCase (methodName m)
+          variables = ["a" ++ show i | i <- [0 .. length kinds - 1]]
+          implementation = intercalate " -> " (map haskellType kinds ++ ["GodotM " ++ maybe "()" haskellType result])
+          reads' =
+            [ "    " ++ variable ++ " <- " ++ argumentReader kind ++ " arguments " ++ show index
+            | (index, variable, kind) <- zip3 [0 :: Int ..] variables kinds
+            ]
+      pure
+        ( Description
+            name
+            ( "V.VirtualMethod "
+                ++ classList "T." chain "sub"
+                ++ " ("
+                ++ implementation
+                ++ ")"
+            )
+            ( [ name ++ " =",
+                "  V.unsafeVirtualMethod " ++ show (methodName m) ++ " " ++ defaultOf result ++ " $ \\implementation arguments result -> C.withContext $ \\ctx -> do"
+              ]
+                ++ reads'
+                ++ [ "    value <- C.runGodot ctx (" ++ unwords ("implementation" : variables) ++ ")",
+                     "    " ++ writer ++ " value"
+                   ]
+            )
+        )
+
+    argumentReader kind = case kind of
+      Boolean -> "S.argumentBool"
+      ByValue _ -> "S.argumentStorable"
+      Text name -> "S.argument" ++ name ++ " ctx"
+      AnyValue -> "S.argumentVariant ctx"
+      EngineObject Unknown -> "S.argumentObject ctx"
+      EngineObject Counted -> "S.argumentReference ctx"
+      EngineObject Uncounted -> "S.argumentBorrowed"
+      RawPointer -> "S.argumentStorable"
+      Enumerated _ -> "E.fromRaw <$> S.argumentStorable"
+      Flagged _ -> "E.flagsFromRaw <$> S.argumentStorable"
+      Owned _ -> "S.argumentOpaque ctx"
+
+    resultWriter spelled kind = case kind of
+      Boolean -> Right "S.returnBool result"
+      ByValue _ -> Right "S.returnStorable result"
+      Text name -> Right ("S.return" ++ name ++ " ctx result")
+      AnyValue -> Right "S.returnVariant ctx result"
+      EngineObject Counted -> Right "S.returnReference ctx result"
+      EngineObject _ -> Right "S.returnObject result"
+      RawPointer -> Left "A pointer as a result"
+      Enumerated _ -> Right "S.returnStorable result . E.toRaw $"
+      Flagged _ -> Right "S.returnStorable result . E.flagsToRaw $"
+      Owned _
+        | maybe False ("typedarray::" `isPrefixOf`) spelled -> do
+            hash <- assignHash
+            Right ("S.returnTypedArray ctx " ++ show hash ++ " result")
+        | otherwise -> Right "S.returnOpaque ctx result"
+
+    assignHash =
+      case [methodHash m | b <- apiBuiltins api, builtinName b == "Array", m <- builtinMethods b, methodName m == "assign"] of
+        hash : _ -> Right hash
+        [] -> Left "No method Array.assign"
+
+    -- Only results in plain memory may be left uninitialized by the engine.
+    defaultOf result = case result of
+      Just Boolean -> stored "Word8"
+      Just (ByValue name) -> stored name
+      Just (Enumerated _) -> stored "Int64"
+      Just (Flagged _) -> stored "Int64"
+      Just (EngineObject Unknown) -> stored "(Ptr ())"
+      Just (EngineObject Uncounted) -> stored "(Ptr ())"
+      _ -> "S.noDefault"
+    stored name = "(S.defaultStorable (Proxy :: Proxy " ++ name ++ "))"
+
+-- | Renders the modules with the descriptions of the virtual methods, one for
+-- each of 'letters'.
+renderVirtuals :: Api -> Either String [String]
+renderVirtuals api = do
+  grouped <- mapM (\c -> (,) (className c) <$> virtualDescriptions api c) (apiClasses api)
+  pure
+    [ virtualModule letter [d | (name, own) <- grouped, map toUpper (take 1 name) == [letter], d <- own]
+    | letter <- letters
+    ]
+  where
+    virtualModule letter own =
+      let name = "Godot.Virtuals." ++ [letter]
+          signatures = concatMap descriptionSignature own
+          types =
+            "Object"
+              : [ typeName (builtinName b)
+                | b <- apiBuiltins api,
+                  builtinName b `notElem` primitiveTypes ++ convertedTypes
+                ]
+       in unlines $
+            [ "{-# LANGUAGE ScopedTypeVariables #-}",
+              "{-# OPTIONS_GHC -Wno-unused-imports -Wno-unused-matches #-}",
+              "",
+              "-- | Virtual methods of the classes whose names start with " ++ [letter] ++ ".",
+              "-- Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
+              "-- Do not edit."
+            ]
+              ++ if null own
+                then ["module " ++ name ++ " () where"]
+                else
+                  [ "module " ++ name,
+                    "  ( " ++ intercalate ",\n    " (map descriptionName own),
+                    "  )",
+                    "where",
+                    "",
+                    "import Data.Int (Int64)",
+                    "import Data.Proxy (Proxy (..))",
+                    "import Data.Word (Word8)",
+                    "import Foreign.Ptr (Ptr)",
+                    "import qualified Godot.ClassTags as T",
+                    "import Godot.Core (GodotM)",
+                    "import qualified Godot.Core as C",
+                    "import qualified Godot.Enumeration as E",
+                    "import qualified Godot.Support as S",
+                    "import Godot.Types (" ++ intercalate ", " types ++ ")",
+                    "import Godot.Variant (Variant)",
+                    "import qualified Godot.VirtualMethod as V"
+                  ]
+                    ++ [ "import qualified Godot.Enums." ++ [other]
+                       | other <- letters,
+                         ("Godot.Enums." ++ [other] ++ ".") `isInfixOf` signatures
+                       ]
+                    ++ [""]
+                    ++ concat
+                      [ (descriptionName d ++ " :: " ++ descriptionSignature d) : descriptionLines d ++ [""]
+                      | d <- own
+                      ]
 
 renderModule :: Api -> String -> String -> [Function] -> String
 renderModule api name description functions =

@@ -250,7 +250,7 @@ spec = do
         `shouldSatisfy` either (isInfixOf "same name") (const False)
 
     it "passes enumerations and flags in the calls of classes" $ do
-      let api = engine {apiClasses = [Class "Node" False True [Method "set" 1 ["bitfield::Mask"] (Just "enum::Mask") False False]], apiSingletons = [], apiEnums = [resource]}
+      let api = engine {apiClasses = [Class "Node" False True [Method "set" 1 ["bitfield::Mask"] (Just "enum::Mask") False False] Nothing []], apiSingletons = [], apiEnums = [resource]}
           node = either error id (renderClasses api) !! 13
       node `shouldSatisfy` isInfixOf "nodeSet :: Object -> (E.Flags Godot.Enums.M.Mask) -> GodotM Godot.Enums.M.Mask"
       node `shouldSatisfy` isInfixOf "E.fromRaw <$> S.resultStorable"
@@ -265,14 +265,43 @@ spec = do
     it "does not wrap the fixed arguments of a variadic function which are Variants" $
       either error id (renderUtility engine)
         `shouldSatisfy` isInfixOf "(map (V.argVariant ctx) ([a0] ++ rest))"
+  describe "renderClassTags" $
+    it "lists a class and its ancestors in the type of its value" $ do
+      let tags = either error id (renderClassTags engine)
+      tags `shouldSatisfy` isInfixOf "data NodeTag sub"
+      tags `shouldSatisfy` isInfixOf "nodeClass :: EngineClass (ObjectTag (NodeTag ()))\nnodeClass = unsafeEngineClass \"Node\""
+
+  describe "renderVirtuals" $ do
+    let node = either error id (renderVirtuals engine) !! 13
+
+    it "types a description for the class and those derived from it" $
+      node `shouldSatisfy` isInfixOf "nodeVirtualProcess :: V.VirtualMethod (T.ObjectTag (T.NodeTag sub)) (Double -> GodotM ())"
+
+    it "reads the arguments by their types" $ do
+      node `shouldSatisfy` isInfixOf "(Object -> Godot.Enums.N.NodeMode -> GodotM Bool)"
+      node `shouldSatisfy` isInfixOf "a0 <- S.argumentReference ctx arguments 0"
+      node `shouldSatisfy` isInfixOf "a1 <- E.fromRaw <$> S.argumentStorable arguments 1"
+
+    it "writes the result, with a default for plain memory" $ do
+      node `shouldSatisfy` isInfixOf "V.unsafeVirtualMethod \"_pick\" (S.defaultStorable (Proxy :: Proxy Word8))"
+      node `shouldSatisfy` isInfixOf "S.returnBool result value"
+      node `shouldSatisfy` isInfixOf "V.unsafeVirtualMethod \"_process\" S.noDefault"
+
+    it "assigns to a typed array, which keeps its type" $
+      node `shouldSatisfy` isInfixOf "S.returnTypedArray ctx 99 result value"
+
+    it "leaves out methods with pointers" $
+      node `shouldNotSatisfy` isInfixOf "_raw"
   where
+    virtualMethod name arguments result = Method name 0 arguments result False False
+
     classModule letter =
       either error id (renderClasses engine) !! (fromEnum letter - fromEnum 'A')
 
     engine =
       fixture
         { apiClasses =
-            [ Class "Object" False True [],
+            [ Class "Object" False True [] Nothing [],
               Class
                 "Node"
                 False
@@ -286,13 +315,25 @@ spec = do
                     True
                     False,
                   Method "call" 3 ["StringName"] (Just "Variant") False True
+                ]
+                (Just "Object")
+                [ virtualMethod "_process" ["float"] Nothing,
+                  virtualMethod "_pick" ["Resource", "enum::Node.Mode"] (Just "bool"),
+                  virtualMethod "_names" [] (Just "typedarray::int"),
+                  virtualMethod "_raw" ["const void*"] Nothing
                 ],
               Class
                 "Resource"
                 True
                 True
-                [Method "get" 4 ["Resource"] (Just "Object") False False],
-              Class "SceneTree" False False []
+                [Method "get" 4 ["Resource"] (Just "Object") False False]
+                (Just "Object")
+                [],
+              Class "SceneTree" False False [] (Just "Object") []
+            ],
+          apiBuiltins =
+            [ if builtinName b == "Array" then b {builtinMethods = [Method "assign" 99 ["Array"] Nothing False False]} else b
+            | b <- apiBuiltins fixture
             ],
           apiSingletons = [("SceneTree", "SceneTree")],
           apiEnums = [Enumeration "Node.Mode" False [("MODE_A", 0)]],
