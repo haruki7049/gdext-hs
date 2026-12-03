@@ -7,9 +7,8 @@ module Tetris
   )
 where
 
-import Control.Monad (forM, forM_, unless, when, zipWithM_)
+import Control.Monad (forM, forM_, join, when, zipWithM_)
 import Control.Monad.IO.Class (liftIO)
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (peek, peekElemOff)
 import Godot.Class (ClassSpec (..), Virtual (Virtual), peekDouble)
@@ -53,11 +52,10 @@ import Godot.Core (Color (..), GodotM, Object, Rect2 (..), Vector2 (..), borrowe
 import Godot.Utility (gdPrint, gdRandi, gdRandomize)
 import Godot.Variant (Variant (VariantString))
 import System.Environment (lookupEnv)
-import Tetris.Control
-import Tetris.Game
 import Tetris.Input (Raw (..))
-import Tetris.Smoke (lastFrame, script)
+import Tetris.Session
 import Tetris.View
+import UnliftIO.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 
 -- | State of one @Tetris@ node.
 data Node = Node
@@ -67,21 +65,20 @@ data Node = Node
 
 -- | What @_ready@ builds.
 data Running = Running
-  { game :: IORef Game,
-    control :: IORef Control,
-    labelNodes :: [Object],
-    shownTexts :: IORef [String],
-    -- | In the smoke test: the frame, the events received, and whether the game
-    -- has been over and has started again
-    smoke :: Maybe Smoke
+  { labelNodes :: [Object],
+    session :: Session
   }
 
-data Smoke = Smoke
-  { frame :: IORef Int,
-    received :: IORef Int,
-    sawGameOver :: IORef Bool,
-    sawRestart :: IORef Bool
-  }
+-- | Changes the session, once @_ready@ has built it, and returns what the change
+-- yields. Nothing of the state is held across calls into the engine, which may
+-- call back into the node, as sending an event does.
+change :: Node -> (Session -> (Session, a)) -> GodotM (Maybe a)
+change node f = atomicModifyIORef' (running node) apply
+  where
+    apply Nothing = (Nothing, Nothing)
+    apply (Just run) =
+      let (next, result) = f (session run)
+       in (Just run {session = next}, Just result)
 
 -- | The class registered as @Tetris@, derived from @Node2D@.
 tetris :: ClassSpec Node
@@ -89,7 +86,7 @@ tetris =
   ClassSpec
     { className = "Tetris",
       parentName = "Node2D",
-      newInstance = \object -> Node object <$> liftIO (newIORef Nothing),
+      newInstance = \object -> Node object <$> newIORef Nothing,
       virtuals =
         [ Virtual "_ready" $ \node _ -> ready node,
           Virtual "_process" $ \node arguments -> do
@@ -115,8 +112,8 @@ ready node = do
   let Rgba r g b a = background
   renderingServerSetDefaultClearColor renderingServer (Color r g b a)
 
-  let first = newGame seed
-  nodes <- forM (labels first) $ \label -> do
+  let first = newSession testing seed
+  nodes <- forM (labels (game first)) $ \label -> do
     created <- newLabel
     controlAddThemeFontSizeOverride created "font_size" (fromIntegral (labelSize label))
     controlAddThemeColorOverride created "font_color" (Color 0.92 0.94 1 1)
@@ -127,128 +124,81 @@ ready node = do
     nodeAddChild (self node) created False 0
     pure created
 
-  testState <-
-    if testing
-      then Just <$> (Smoke <$> liftIO (newIORef 0) <*> liftIO (newIORef 0) <*> liftIO (newIORef False) <*> liftIO (newIORef False))
-      else pure Nothing
-  built <- Running <$> liftIO (newIORef first) <*> liftIO (newIORef newControl) <*> pure nodes <*> liftIO (newIORef []) <*> pure testState
-  liftIO $ writeIORef (running node) (Just built)
+  writeIORef (running node) (Just (Running nodes first))
   when testing $ say "[SMOKE] Started."
 
 process :: Node -> Double -> GodotM ()
 process node delta = do
-  current <- liftIO (readIORef (running node))
+  events <- change node startFrame
+  mapM_ (mapM_ send) events
+  texts <- change node (takeTexts . advanceFrame delta)
+  current <- readIORef (running node)
   forM_ current $ \run -> do
-    forM_ (smoke run) scriptedInput
-    -- A long frame, such as the first one, must not make the pieces jump.
-    let dt = min 0.1 delta
-    (control', effects) <- advance dt <$> liftIO (readIORef (control run))
-    liftIO $ writeIORef (control run) control'
-    liftIO $ modifyIORef' (game run) (update dt . \g -> foldl (flip apply) g effects)
-    liftIO (observe run)
-    showTexts run
+    forM_ (join texts) $ zipWithM_ labelSetText (labelNodes run)
     canvasItemQueueRedraw (self node)
-    forM_ (smoke run) $ \test -> do
-      count <- liftIO (readIORef (frame test))
-      when (count == lastFrame) $ finish node run test
-
--- | Writes the texts into the labels, when they changed.
-showTexts :: Running -> GodotM ()
-showTexts run = do
-  g <- liftIO (readIORef (game run))
-  let texts = map labelText (labels g)
-  before <- liftIO (readIORef (shownTexts run))
-  unless (before == texts) $ do
-    zipWithM_ labelSetText (labelNodes run) texts
-    liftIO $ writeIORef (shownTexts run) texts
+    forM_ (verdict (session run)) (finish node)
 
 draw :: Node -> GodotM ()
 draw node = do
-  current <- liftIO (readIORef (running node))
-  forM_ current $ \run -> do
-    g <- liftIO (readIORef (game run))
-    forM_ (rects g) $ \(Rect x y w h (Rgba r gr b a)) ->
+  current <- readIORef (running node)
+  forM_ current $ \run ->
+    forM_ (rects (game (session run))) $ \(Rect x y w h (Rgba r gr b a)) ->
       -- Filled, with the default width, not antialiased
       canvasItemDrawRect (self node) (Rect2 (Vector2 x y) (Vector2 w h)) (Color r gr b a) True (-1) False
 
 -- | The events of the keyboard and of the gamepad.
 input :: Node -> Ptr (Ptr ()) -> GodotM ()
 input node arguments = do
-  current <- liftIO (readIORef (running node))
-  forM_ current $ \run -> do
-    -- The argument points to the pointer to the event
-    first <- liftIO (peekElemOff arguments 0)
-    event <- borrowedObject <$> liftIO (peek (castPtr first :: Ptr (Ptr ())))
-    key <- objectIsClass event "InputEventKey"
-    button <- objectIsClass event "InputEventJoypadButton"
-    motion <- objectIsClass event "InputEventJoypadMotion"
-    raw <-
-      if key
-        then Just <$> (RawKey <$> inputEventKeyGetPhysicalKeycode event <*> inputEventIsPressed event <*> inputEventIsEcho event)
+  -- The argument points to the pointer to the event
+  first <- liftIO (peekElemOff arguments 0)
+  event <- borrowedObject <$> liftIO (peek (castPtr first :: Ptr (Ptr ())))
+  raw <- rawOf event
+  forM_ raw $ \event' -> change node (\s -> (onEvent event' s, ()))
+
+-- | What the game makes of an event of the engine, if anything.
+rawOf :: Object -> GodotM (Maybe Raw)
+rawOf event = do
+  key <- objectIsClass event "InputEventKey"
+  button <- objectIsClass event "InputEventJoypadButton"
+  motion <- objectIsClass event "InputEventJoypadMotion"
+  if key
+    then Just <$> (RawKey <$> inputEventKeyGetPhysicalKeycode event <*> inputEventIsPressed event <*> inputEventIsEcho event)
+    else
+      if button
+        then Just <$> (RawButton <$> inputEventJoypadButtonGetButtonIndex event <*> inputEventIsPressed event)
         else
-          if button
-            then Just <$> (RawButton <$> inputEventJoypadButtonGetButtonIndex event <*> inputEventIsPressed event)
-            else
-              if motion
-                then Just <$> (RawAxis <$> inputEventJoypadMotionGetAxis event <*> inputEventJoypadMotionGetAxisValue event)
-                else pure Nothing
-    forM_ raw $ \event' -> do
-      forM_ (smoke run) $ \test -> liftIO $ modifyIORef' (received test) (+ 1)
-      (control', effects) <- handle event' <$> liftIO (readIORef (control run))
-      liftIO $ writeIORef (control run) control'
-      liftIO $ modifyIORef' (game run) (\g -> foldl (flip apply) g effects)
+          if motion
+            then Just <$> (RawAxis <$> inputEventJoypadMotionGetAxis event <*> inputEventJoypadMotionGetAxisValue event)
+            else pure Nothing
 
 -- Smoke test ------------------------------------------------------------------
 
--- | Sends the events of the script which belong to this frame to the engine, as
--- real events of the devices.
-scriptedInput :: Smoke -> GodotM ()
-scriptedInput test = do
-  count <- liftIO (readIORef (frame test))
-  liftIO $ writeIORef (frame test) (count + 1)
-  forM_ [raw | (at, raw) <- script, at == count] $ \raw -> do
-    inputSingleton' <- inputSingleton
-    event <- case raw of
-      RawKey code pressed _ -> do
-        e <- newInputEventKey
-        inputEventKeySetPhysicalKeycode e code
-        inputEventKeySetPressed e pressed
-        pure e
-      RawButton index pressed -> do
-        e <- newInputEventJoypadButton
-        inputEventJoypadButtonSetButtonIndex e index
-        inputEventJoypadButtonSetPressed e pressed
-        pure e
-      RawAxis axis value -> do
-        e <- newInputEventJoypadMotion
-        inputEventJoypadMotionSetAxis e axis
-        inputEventJoypadMotionSetAxisValue e value
-        pure e
-    inputParseInputEvent inputSingleton' event
-
--- | Notes what happened in the game, for the verdict of the smoke test.
-observe :: Running -> IO ()
-observe run = forM_ (smoke run) $ \test -> do
-  g <- readIORef (game run)
-  when (phase g == GameOver) $ writeIORef (sawGameOver test) True
-  over <- readIORef (sawGameOver test)
-  when (over && phase g == Playing) $ writeIORef (sawRestart test) True
+-- | Sends an event of the script to the engine, as a real event of the devices.
+send :: Raw -> GodotM ()
+send raw = do
+  singleton <- inputSingleton
+  event <- case raw of
+    RawKey code pressed _ -> do
+      e <- newInputEventKey
+      inputEventKeySetPhysicalKeycode e code
+      inputEventKeySetPressed e pressed
+      pure e
+    RawButton index pressed -> do
+      e <- newInputEventJoypadButton
+      inputEventJoypadButtonSetButtonIndex e index
+      inputEventJoypadButtonSetPressed e pressed
+      pure e
+    RawAxis axis value -> do
+      e <- newInputEventJoypadMotion
+      inputEventJoypadMotionSetAxis e axis
+      inputEventJoypadMotionSetAxisValue e value
+      pure e
+  inputParseInputEvent singleton event
 
 -- | Prints the verdict and quits with its exit code.
-finish :: Node -> Running -> Smoke -> GodotM ()
-finish node run test = do
-  g <- liftIO (readIORef (game run))
-  received' <- liftIO (readIORef (received test))
-  over <- liftIO (readIORef (sawGameOver test))
-  again <- liftIO (readIORef (sawRestart test))
-  let expected = length script
-      checks =
-        [ ("every event reached _input", received' == expected),
-          ("the game was over", over),
-          ("a new game was started", again),
-          ("the new game scored its hard drop", score g > 0)
-        ]
-  say ("[SMOKE] Events: " ++ show received' ++ "/" ++ show expected ++ ", score " ++ show (score g))
+finish :: Node -> (String, [(String, Bool)]) -> GodotM ()
+finish node (summary, checks) = do
+  say ("[SMOKE] " ++ summary)
   forM_ checks $ \(name, ok) -> say ("[SMOKE] " ++ (if ok then "ok: " else "FAILED: ") ++ name)
   say (if all snd checks then "[SMOKE] PASS" else "[SMOKE] FAIL")
   tree <- nodeGetTree (self node)

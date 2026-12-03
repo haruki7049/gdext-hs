@@ -9,8 +9,6 @@ module Game
 where
 
 import Control.Monad (forM, forM_, void)
-import Control.Monad.IO.Class (liftIO)
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (intercalate)
 import Game.Font (Cell (..))
@@ -66,15 +64,18 @@ import Godot.Classes.T (tweenSetParallel, tweenTweenProperty)
 import Godot.Core (Color (..), GodotM, Object, Rect2 (..), Vector2 (..))
 import Godot.Utility (gdPrint, gdRandfRange, gdRandomize)
 import Godot.Variant (Variant (VariantString, VariantVector2))
+import UnliftIO.IORef (IORef, newIORef, readIORef, writeIORef)
 
 -- State -----------------------------------------------------------------------
 
 -- | State of one @HelloEcho@ node.
 data Hello = Hello
   { self :: Object,
-    scene :: IORef (Maybe Scene),
-    clock :: IORef Clock
+    playing :: IORef (Maybe Playing)
   }
+
+-- | The scene, once @_ready@ has built it, and the time which has passed in it.
+data Playing = Playing Scene Clock
 
 -- | What @_ready@ builds.
 data Scene = Scene
@@ -107,7 +108,7 @@ helloEcho version =
   ClassSpec
     { className = "HelloEcho",
       parentName = "Node2D",
-      newInstance = \object -> Hello object <$> liftIO (newIORef Nothing) <*> liftIO (newIORef (Clock 0 0)),
+      newInstance = \object -> Hello object <$> newIORef Nothing,
       virtuals =
         [ Virtual "_ready" $ \hello _ -> ready version hello,
           Virtual "_process" $ \hello arguments -> do
@@ -157,14 +158,14 @@ ready version hello = do
   say (readyMessage children)
   mapM_ say details
 
-  liftIO $ writeIORef (scene hello) (Just (Scene size side built heading))
+  writeIORef (playing hello) (Just (Playing (Scene size side built heading) (Clock 0 0)))
 
 process :: Hello -> Double -> GodotM ()
 process hello delta = do
-  built <- liftIO (readIORef (scene hello))
-  forM_ built $ \current -> do
-    (next, due) <- tick delta <$> liftIO (readIORef (clock hello))
-    let now = elapsed next
+  state <- readIORef (playing hello)
+  forM_ state $ \(Playing current clock) -> do
+    let (next, due) = tick delta clock
+        now = elapsed next
 
     forM_ (blocks current) $ \block ->
       applyPose (blockNode block) (blockPose now (column (blockPlacement block)))
@@ -178,16 +179,15 @@ process hello delta = do
       fps <- engineGetFramesPerSecond engine
       say (echoMessage number fps)
 
-    liftIO $ writeIORef (clock hello) next
+    writeIORef (playing hello) (Just (Playing current next))
     canvasItemQueueRedraw (self hello)
 
 -- | Draws behind the children.
 draw :: Hello -> GodotM ()
 draw hello = do
-  built <- liftIO (readIORef (scene hello))
-  forM_ built $ \current -> do
-    now <- elapsed <$> liftIO (readIORef (clock hello))
-    mapM_ (render (self hello)) (scenery now current)
+  state <- readIORef (playing hello)
+  forM_ state $ \(Playing current clock) ->
+    mapM_ (render (self hello)) (scenery (elapsed clock) current)
 
 -- Calls into the engine -------------------------------------------------------
 

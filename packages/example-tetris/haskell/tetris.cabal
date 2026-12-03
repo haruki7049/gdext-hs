@@ -33,6 +33,7 @@ library
     Tetris.Game
     Tetris.Input
     Tetris.Piece
+    Tetris.Session
     Tetris.Smoke
     Tetris.View
 
@@ -40,6 +41,7 @@ library
     , base
     , containers
     , gdext
+    , unliftio
 
   default-language: Haskell2010
 
@@ -55,6 +57,7 @@ test-suite tests
     Tetris.GameSpec
     Tetris.InputSpec
     Tetris.PieceSpec
+    Tetris.SessionSpec
     Tetris.ViewSpec
 
   build-depends:

@@ -15,6 +15,7 @@ module Wlroots.Output
   )
 where
 
+import Control.Monad.IO.Class (MonadIO (..))
 import Foreign.C.Types (CBool (..), CInt (..))
 import Foreign.Ptr (Ptr, nullPtr)
 import Wlroots.Wayland (Display)
@@ -27,25 +28,31 @@ data Backend
 data Output
 
 foreign import ccall unsafe "hswlr_headless_backend_create"
-  headlessBackendCreate :: Ptr Display -> IO (Ptr Backend)
+  c_headlessBackendCreate :: Ptr Display -> IO (Ptr Backend)
+
+headlessBackendCreate :: (MonadIO m) => Ptr Display -> m (Ptr Backend)
+headlessBackendCreate a = liftIO (c_headlessBackendCreate a)
 
 foreign import ccall unsafe "wlr_backend_start"
   c_backendStart :: Ptr Backend -> IO CBool
 
-backendStart :: Ptr Backend -> IO Bool
-backendStart backend = (/= 0) <$> c_backendStart backend
+backendStart :: (MonadIO m) => Ptr Backend -> m Bool
+backendStart backend = liftIO $ (/= 0) <$> c_backendStart backend
+
+foreign import ccall safe "wlr_backend_destroy"
+  c_backendDestroy :: Ptr Backend -> IO ()
 
 -- | Destroys the backend and its outputs. Do it before destroying the display.
-foreign import ccall safe "wlr_backend_destroy"
-  backendDestroy :: Ptr Backend -> IO ()
+backendDestroy :: (MonadIO m) => Ptr Backend -> m ()
+backendDestroy a = liftIO (c_backendDestroy a)
 
 foreign import ccall unsafe "hswlr_output_create"
   c_outputCreate :: Ptr Backend -> Ptr Display -> CInt -> CInt -> IO (Ptr Output)
 
 -- | Makes an output of the given size, in pixels, which the clients see as a
 -- @wl_output@. Nothing if it cannot be made.
-outputCreate :: Ptr Backend -> Ptr Display -> Int -> Int -> IO (Maybe (Ptr Output))
-outputCreate backend display width height = do
+outputCreate :: (MonadIO m) => Ptr Backend -> Ptr Display -> Int -> Int -> m (Maybe (Ptr Output))
+outputCreate backend display width height = liftIO $ do
   output <- c_outputCreate backend display (fromIntegral width) (fromIntegral height)
   pure (if output == nullPtr then Nothing else Just output)
 
@@ -53,6 +60,7 @@ foreign import ccall unsafe "hswlr_output_resize"
   c_outputResize :: Ptr Output -> CInt -> CInt -> IO CInt
 
 -- | Tells the clients that the output has another size.
-outputResize :: Ptr Output -> Int -> Int -> IO Bool
+outputResize :: (MonadIO m) => Ptr Output -> Int -> Int -> m Bool
 outputResize output width height =
-  (/= 0) <$> c_outputResize output (fromIntegral width) (fromIntegral height)
+  liftIO $
+    (/= 0) <$> c_outputResize output (fromIntegral width) (fromIntegral height)

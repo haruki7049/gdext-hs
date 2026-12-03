@@ -19,7 +19,8 @@ module Godot.Core
     withContext,
     askContext,
     runGodot,
-    withRunInIO,
+    MonadIO (..),
+    MonadUnliftIO (..),
 
     -- * Values
     module Godot.Types,
@@ -78,7 +79,7 @@ where
 
 import Control.Exception (bracket_)
 import Control.Monad (forM_, when)
-import Control.Monad.IO.Class (MonadIO (..))
+import Control.Monad.IO.Unlift (MonadIO (..), MonadUnliftIO (..))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import qualified Data.Map.Strict as Map
@@ -156,17 +157,19 @@ runGodot :: Context -> GodotM a -> IO a
 runGodot ctx (GodotM action) = action ctx
 {-# INLINE runGodot #-}
 
--- | Gives an 'IO' action the means to run actions of the engine, for functions
--- which take 'IO' callbacks, such as exception handlers or the listeners of
--- another library:
+-- | 'withRunInIO' gives an 'IO' action the means to run actions of the engine,
+-- for functions which take 'IO' callbacks, such as exception handlers:
 --
--- > withRunInIO $ \run -> listen signal (\event -> run (handle event))
+-- > withRunInIO $ \run -> run work `finally` cleanUp
 --
 -- The same rule as for 'runGodot' applies to the thread which runs them.
-withRunInIO :: ((forall b. GodotM b -> IO b) -> IO a) -> GodotM a
-withRunInIO action = do
-  ctx <- askContext
-  liftIO (action (runGodot ctx))
+-- Libraries which are written for 'MonadUnliftIO' take actions of 'GodotM' as
+-- callbacks directly.
+instance MonadUnliftIO GodotM where
+  withRunInIO action = do
+    ctx <- askContext
+    liftIO (action (runGodot ctx))
+  {-# INLINE withRunInIO #-}
 
 -- Context ---------------------------------------------------------------------
 

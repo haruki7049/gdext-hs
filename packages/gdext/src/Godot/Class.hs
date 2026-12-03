@@ -13,7 +13,6 @@ where
 
 import Control.Exception (SomeException, catch, displayException)
 import Control.Monad (forM, forM_, unless)
-import Control.Monad.IO.Class (MonadIO (..))
 import Data.Word (Word32, Word8)
 import Foreign.C.Types (CDouble (..))
 import Foreign.Ptr (FunPtr, Ptr, castPtr, freeHaskellFunPtr, nullFunPtr, nullPtr)

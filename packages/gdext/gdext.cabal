@@ -153,6 +153,7 @@ library
     , base
     , containers
     , template-haskell
+    , unliftio-core
 
   default-language: Haskell2010
 

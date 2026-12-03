@@ -1,5 +1,3 @@
-{-# LANGUAGE TupleSections #-}
-
 -- | Shows the pixels of a window to Godot without making any object of the engine
 -- for a frame.
 --
@@ -32,19 +30,21 @@ module Compositor.Present
   )
 where
 
+import Compositor.Damage (Damage)
+import qualified Compositor.Damage as Damage
+import Compositor.Graveyard (Graveyard)
+import qualified Compositor.Graveyard as Graveyard
 import Compositor.Vulkan
 import Control.Monad (forM_)
-import Control.Monad.IO.Class (liftIO)
-import Data.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (partition)
 import Data.Word (Word32, Word8)
 import Foreign.Ptr (Ptr)
 import Godot.Classes.R
   ( renderingDeviceFreeRid,
     renderingDeviceTextureCreateFromExtension,
   )
-import Godot.Core (GodotM, Object, RID (..))
+import Godot.Core (GodotM, MonadIO (..), Object, RID (..))
 import System.IO (hPutStrLn, stderr)
+import UnliftIO.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef)
 import Wlroots.Buffer
   ( Box (..),
     Buffer,
@@ -57,13 +57,12 @@ import Wlroots.Buffer
 data Presenter = Presenter
   { -- | The @RenderingDevice@ of Godot
     device :: Object,
-    frame :: IORef Int,
-    -- | Things to free, with the frame from which they may be freed
-    graveyard :: IORef [(Int, GodotM ())]
+    -- | The things to free in a later frame
+    graveyard :: IORef (Graveyard (GodotM ()))
   }
 
-newPresenter :: Object -> IO Presenter
-newPresenter rd = Presenter rd <$> newIORef 0 <*> newIORef []
+newPresenter :: (MonadIO m) => Object -> m Presenter
+newPresenter rd = Presenter rd <$> newIORef Graveyard.empty
 
 -- | The frames which Godot may still be drawing with an image, after it has been
 -- given up. Godot keeps two frames in flight, and frees its own textures with a
@@ -82,27 +81,19 @@ bufferFrames = 2
 
 -- | Call it once per frame: frees what has been given up long enough ago.
 advanceFrame :: Presenter -> GodotM ()
-advanceFrame presenter = do
-  due <- liftIO $ do
-    now <- atomicModifyIORef' (frame presenter) (\n -> (n + 1, n + 1))
-    atomicModifyIORef' (graveyard presenter) $ \entries ->
-      let (ready, later) = partition ((<= now) . fst) entries in (later, map snd ready)
-  sequence_ due
+advanceFrame presenter = atomicModifyIORef' (graveyard presenter) Graveyard.tick >>= sequence_
 
 -- | Runs the action after the given number of frames.
-bury :: Presenter -> Int -> GodotM () -> IO ()
-bury presenter frames action = do
-  now <- readIORef (frame presenter)
-  modifyIORef' (graveyard presenter) ((now + frames, action) :)
+bury :: (MonadIO m) => Presenter -> Int -> GodotM () -> m ()
+bury presenter frames action = modifyIORef' (graveyard presenter) (Graveyard.bury frames action)
 
 -- | Frees everything which was given up, whatever the frame. Waits for the GPU
 -- first.
 drainGraveyard :: Presenter -> GodotM ()
 drainGraveyard presenter = do
-  entries <- liftIO $ do
-    waitIdle
-    atomicModifyIORef' (graveyard presenter) ([],)
-  mapM_ snd entries
+  waitIdle
+  entries <- atomicModifyIORef' (graveyard presenter) (\buried -> (Graveyard.empty, Graveyard.contents buried))
+  sequence_ entries
 
 -- Rings -----------------------------------------------------------------------
 
@@ -112,16 +103,12 @@ data Slot = Slot
     slotTexture :: RID
   }
 
--- | What an image lacks to show the latest frame of the client.
-data Pending = Clean | Dirty Box
-
 data Ring = Ring
   { ringWidth :: Int,
     ringHeight :: Int,
     ringSlots :: [Slot],
-    -- | The slot which is written next
-    ringNext :: IORef Int,
-    ringPending :: IORef [Pending]
+    -- | Which of the images lack what
+    ringDamage :: Damage
   }
 
 -- | The width and the height in pixels of the images.
@@ -157,84 +144,66 @@ makeTexture presenter image height = do
 
 makeSlot :: Presenter -> Int -> Int -> GodotM (Maybe Slot)
 makeSlot presenter width height = do
-  made <- liftIO (newHostImage width height)
+  made <- newHostImage width height
   case made of
-    Left code -> liftIO $ do
+    Left code -> do
       complain ("an image of " ++ show width ++ "x" ++ show height ++ " could not be made (code " ++ show code ++ ")")
       pure Nothing
     Right image -> do
       texture <- makeTexture presenter image height
       case texture of
-        Nothing -> liftIO $ do
+        Nothing -> do
           complain "Godot would not make a texture of an image"
           destroyImage image
           pure Nothing
         Just rid -> pure (Just (Slot image rid))
 
-complain :: String -> IO ()
-complain reason = hPutStrLn stderr ("[gdcompositor] " ++ reason)
+complain :: (MonadIO m) => String -> m ()
+complain reason = liftIO (hPutStrLn stderr ("[gdcompositor] " ++ reason))
 
 -- | The images for a window of the given size, all of them lacking everything.
 -- Nothing if there is not memory for them.
 newRing :: Presenter -> Int -> Int -> GodotM (Maybe Ring)
 newRing presenter width height = go ringLength []
   where
-    go 0 slots = do
-      next <- liftIO (newIORef 0)
-      pending <- liftIO (newIORef (replicate ringLength (Dirty (Box 0 0 width height))))
-      pure (Just (Ring width height (reverse slots) next pending))
+    go 0 slots = pure (Just (Ring width height (reverse slots) (Damage.fresh ringLength (Box 0 0 width height))))
     go n slots = do
       made <- makeSlot presenter width height
       case made of
         Just slot -> go (n - 1 :: Int) (slot : slots)
         Nothing -> do
-          liftIO (forM_ slots (giveUp presenter))
+          forM_ slots (giveUp presenter)
           pure Nothing
 
-giveUp :: Presenter -> Slot -> IO ()
+giveUp :: (MonadIO m) => Presenter -> Slot -> m ()
 giveUp presenter slot = do
   freeTexture presenter (slotTexture slot)
-  bury presenter imageFrames (liftIO (destroyImage (slotImage slot)))
+  bury presenter imageFrames (destroyImage (slotImage slot))
 
 -- | Gives the images up. Godot may be drawing with them for a few frames more.
-destroyRing :: Presenter -> Ring -> IO ()
+destroyRing :: (MonadIO m) => Presenter -> Ring -> m ()
 destroyRing presenter ring = forM_ (ringSlots ring) (giveUp presenter)
 
--- | The box which holds both.
-union :: Box -> Box -> Box
-union (Box x1 y1 w1 h1) (Box x2 y2 w2 h2) = Box left top (right - left) (bottom - top)
-  where
-    left = min x1 x2
-    top = min y1 y2
-    right = max (x1 + w1) (x2 + w2)
-    bottom = max (y1 + h1) (y2 + h2)
-
 -- | Notes that the client has changed the box. Every image lacks it now.
-addDamage :: Ring -> Box -> IO ()
-addDamage ring box = modifyIORef' (ringPending ring) (map add)
-  where
-    add Clean = Dirty box
-    add (Dirty old) = Dirty (old `union` box)
+addDamage :: Box -> Ring -> Ring
+addDamage box ring = ring {ringDamage = Damage.damage box (ringDamage ring)}
 
 -- | Brings the next image up to date, given how to copy a box of the latest frame
--- (to a destination with a stride in bytes), and returns its texture to show.
--- Nothing if the frame has changed nothing, or the copy failed.
-writeRing :: Ring -> (Ptr Word8 -> Int -> Box -> IO Bool) -> IO (Maybe RID)
-writeRing ring copy = do
-  index <- readIORef (ringNext ring)
-  pending <- readIORef (ringPending ring)
-  case pending !! index of
-    Clean -> pure Nothing
-    Dirty box -> do
-      let slot = ringSlots ring !! index
-          image = slotImage slot
+-- (to a destination with a stride in bytes). Returns the ring after that and the
+-- texture of the image to show. Nothing if the frame has changed nothing, or the
+-- copy failed.
+writeRing :: (Monad m) => Ring -> (Ptr Word8 -> Int -> Box -> m Bool) -> m (Maybe (Ring, RID))
+writeRing ring copy = case Damage.due (ringDamage ring) of
+  Nothing -> pure Nothing
+  Just (index, box) -> case drop index (ringSlots ring) of
+    [] -> pure Nothing
+    slot : _ -> do
+      let image = slotImage slot
       copied <- copy (imagePixels image) (imagePitch image) box
-      if not copied
-        then pure Nothing
-        else do
-          writeIORef (ringPending ring) (zipWith (\i p -> if i == index then Clean else p) [0 ..] pending)
-          writeIORef (ringNext ring) ((index + 1) `mod` ringLength)
-          pure (Just (slotTexture slot))
+      pure $
+        if copied
+          then Just (ring {ringDamage = Damage.written (ringDamage ring)}, slotTexture slot)
+          else Nothing
 
 -- DMA-BUFs --------------------------------------------------------------------
 
@@ -257,38 +226,43 @@ xrgb8888 = 0x34325258
 -- what the compositor offers to the clients. For a format without alpha the
 -- caller has to show the image opaque, whatever its unused byte holds.
 importBuffer :: Presenter -> Dmabuf -> GodotM (Either String Imported)
-importBuffer presenter attributes =
-  case dmabufPlanes attributes of
-    [Plane fd offset stride]
-      | dmabufModifier attributes == 0 && dmabufFormat attributes `elem` [argb8888, xrgb8888] -> do
-          imported <- liftIO (importDmabuf fd (dmabufWidth attributes) (dmabufHeight attributes) stride offset)
-          case imported of
-            Left code -> pure (Left ("the DMA-BUF could not be imported (code " ++ show code ++ ")"))
-            Right image -> do
-              texture <- makeTexture presenter image (dmabufHeight attributes)
-              case texture of
-                Nothing -> do
-                  liftIO (destroyImage image)
-                  pure (Left "Godot would not make a texture of the DMA-BUF")
-                Just rid -> pure (Right (Imported image rid (dmabufFormat attributes == xrgb8888)))
-    _ -> pure (Left "only linear DMA-BUFs of one plane are shown")
+importBuffer presenter attributes = case showable attributes of
+  Nothing -> pure (Left "only linear DMA-BUFs of one plane are shown")
+  Just (Plane fd offset stride) -> do
+    imported <- importDmabuf fd (dmabufWidth attributes) (dmabufHeight attributes) stride offset
+    case imported of
+      Left code -> pure (Left ("the DMA-BUF could not be imported (code " ++ show code ++ ")"))
+      Right image -> do
+        texture <- makeTexture presenter image (dmabufHeight attributes)
+        case texture of
+          Nothing -> do
+            destroyImage image
+            pure (Left "Godot would not make a texture of the DMA-BUF")
+          Just rid -> pure (Right (Imported image rid (dmabufFormat attributes == xrgb8888)))
+
+-- | The plane of a DMA-BUF which can be imported.
+showable :: Dmabuf -> Maybe Plane
+showable attributes = case dmabufPlanes attributes of
+  [plane]
+    | dmabufModifier attributes == 0 && dmabufFormat attributes `elem` [argb8888, xrgb8888] -> Just plane
+  _ -> Nothing
 
 -- | Gives the image up. Godot may be drawing with it for a few frames more.
-freeImported :: Presenter -> Imported -> IO ()
+freeImported :: (MonadIO m) => Presenter -> Imported -> m ()
 freeImported presenter imported = do
   freeTexture presenter (importedTexture imported)
-  bury presenter imageFrames (liftIO (destroyImage (importedImage imported)))
+  bury presenter imageFrames (destroyImage (importedImage imported))
 
 -- | Lets go of the lock on a buffer once the frames which may still read it are
 -- over.
-unlockLater :: Presenter -> Ptr Buffer -> IO ()
-unlockLater presenter buffer = bury presenter bufferFrames (liftIO (bufferUnlock buffer))
+unlockLater :: (MonadIO m) => Presenter -> Ptr Buffer -> m ()
+unlockLater presenter buffer = bury presenter bufferFrames (bufferUnlock buffer)
 
 -- | Frees a texture of Godot after the frames which may still use it. Godot makes
 -- views of a texture of its own accord, and frees them when the texture which
 -- stands for it is changed; freeing the texture first would free the views too,
 -- and Godot would then free them a second time, with an error.
-freeTexture :: Presenter -> RID -> IO ()
+freeTexture :: (MonadIO m) => Presenter -> RID -> m ()
 freeTexture presenter rid =
   bury presenter textureFrames (renderingDeviceFreeRid (device presenter) rid)
 

@@ -41,7 +41,10 @@ library
 
   autogen-modules:   Wlroots.Generated
   other-modules:     Wlroots.Generated
-  build-depends:     base
+  build-depends:
+    , base
+    , unliftio-core
+
   c-sources:         cbits/hswlroots.c
   include-dirs:      cbits
 

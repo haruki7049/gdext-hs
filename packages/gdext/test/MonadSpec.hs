@@ -3,7 +3,6 @@
 module MonadSpec (spec) where
 
 import Control.Exception (IOException)
-import Control.Monad.IO.Class (liftIO)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Godot.Core
 import Test.Hspec

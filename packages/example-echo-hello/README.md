@@ -87,11 +87,13 @@ ready node = do
   nodeAddChild (self node) label False 0
 ```
 
-- `liftIO` runs other `IO` actions, such as those on an `IORef`.
+- `liftIO` runs other `IO` actions. Functions which work in any `MonadIO`, such
+  as those of `UnliftIO.IORef` and of `hswlroots`, need no `liftIO`.
 
-- `withRunInIO` gives `IO` callbacks, such as exception handlers or the listeners
-  of another library, the means to call into the engine. They have to run on the
-  thread of the engine.
+- `GodotM` is a `MonadUnliftIO`: `withRunInIO` gives `IO` callbacks, such as
+  exception handlers, the means to call into the engine, and libraries written
+  for `MonadUnliftIO` take actions of `GodotM` as callbacks. They have to run on
+  the thread of the engine.
 
 - `RefCounted` objects and values such as arrays are released automatically.
 

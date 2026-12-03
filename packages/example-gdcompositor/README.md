@@ -105,6 +105,9 @@ them.
 | `haskell/src/Compositor/Present.hs` | The images of a window, and when they may be freed |
 | `haskell/src/Compositor/Vulkan.hs` | The images in Vulkan, through `haskell/cbits/gdvk.c` |
 | `haskell/src/Compositor/Visibility.hs` | Which windows can be seen |
+| `haskell/src/Compositor/Stack.hs` | The decisions about the windows and the input, without the engine or wlroots |
+| `haskell/src/Compositor/Damage.hs` | Which parts of the images of a window lack the latest frame |
+| `haskell/src/Compositor/Graveyard.hs` | Things which are freed some frames later |
 | `haskell/src/Compositor/Keymap.hs` | The keys of Godot as the key codes of Linux |
 | `haskell/plugin/Extension.hs` | Entry point: the classes to register |
 | `haskell/test/` | Tests of the keymap and of the visibility |
@@ -182,8 +185,8 @@ not (see above).
 
 ## Tests
 
-`cabal test gdcompositor:test:tests` runs the tests of the keymap and of the
-visibility. The rest needs a GPU and a Wayland client, and was checked by running
+`cabal test gdcompositor:test:tests` runs the tests of the keymap, the
+visibility, the decisions about windows and input, the damage and the graveyard. The rest needs a GPU and a Wayland client, and was checked by running
 the project with clients of Mesa, foot and alacritty.
 
 ## Notes on `gdext`

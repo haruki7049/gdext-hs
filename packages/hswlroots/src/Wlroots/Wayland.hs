@@ -34,6 +34,7 @@ where
 
 import Control.Exception (SomeException, try)
 import Control.Monad (unless)
+import Control.Monad.IO.Unlift (MonadIO (..), MonadUnliftIO (..))
 import Data.IORef (IORef, atomicModifyIORef', newIORef)
 import Foreign.C.String (CString, peekCString)
 import Foreign.C.Types (CInt (..))
@@ -51,7 +52,10 @@ data EventLoop
 data Signal
 
 foreign import ccall unsafe "wl_display_create"
-  displayCreate :: IO (Ptr Display)
+  c_displayCreate :: IO (Ptr Display)
+
+displayCreate :: (MonadIO m) => m (Ptr Display)
+displayCreate = liftIO c_displayCreate
 
 -- | Destroys the display, which emits the destroy signals of everything on it.
 foreign import ccall safe "wl_display_destroy"
@@ -64,7 +68,10 @@ foreign import ccall unsafe "wl_display_add_socket_auto"
   c_displayAddSocketAuto :: Ptr Display -> IO CString
 
 foreign import ccall unsafe "wl_display_get_event_loop"
-  displayGetEventLoop :: Ptr Display -> IO (Ptr EventLoop)
+  c_displayGetEventLoop :: Ptr Display -> IO (Ptr EventLoop)
+
+displayGetEventLoop :: (MonadIO m) => Ptr Display -> m (Ptr EventLoop)
+displayGetEventLoop a = liftIO (c_displayGetEventLoop a)
 
 foreign import ccall safe "wl_display_flush_clients"
   c_displayFlushClients :: Ptr Display -> IO ()
@@ -72,28 +79,28 @@ foreign import ccall safe "wl_display_flush_clients"
 foreign import ccall safe "wl_event_loop_dispatch"
   c_eventLoopDispatch :: Ptr EventLoop -> CInt -> IO CInt
 
-displayDestroy :: Ptr Display -> IO ()
-displayDestroy display = c_displayDestroy display >> releaseCallbacks
+displayDestroy :: (MonadIO m) => Ptr Display -> m ()
+displayDestroy display = liftIO $ c_displayDestroy display >> releaseCallbacks
 
-displayDestroyClients :: Ptr Display -> IO ()
-displayDestroyClients display = c_displayDestroyClients display >> releaseCallbacks
+displayDestroyClients :: (MonadIO m) => Ptr Display -> m ()
+displayDestroyClients display = liftIO $ c_displayDestroyClients display >> releaseCallbacks
 
 -- | Adds a socket with the first free name of @wayland-0@, @wayland-1@ and so on,
 -- in @XDG_RUNTIME_DIR@. Returns its name.
-displayAddSocketAuto :: Ptr Display -> IO (Maybe String)
-displayAddSocketAuto display = do
+displayAddSocketAuto :: (MonadIO m) => Ptr Display -> m (Maybe String)
+displayAddSocketAuto display = liftIO $ do
   name <- c_displayAddSocketAuto display
   if name == nullPtr then pure Nothing else Just <$> peekCString name
 
 -- | Sends the buffered events to the clients.
-displayFlushClients :: Ptr Display -> IO ()
-displayFlushClients display = c_displayFlushClients display >> releaseCallbacks
+displayFlushClients :: (MonadIO m) => Ptr Display -> m ()
+displayFlushClients display = liftIO $ c_displayFlushClients display >> releaseCallbacks
 
 -- | Handles the events which are ready, waiting for at most the given number of
 -- milliseconds (0: not at all, -1: until there is one). The listeners run in
 -- here. Returns 0 on success.
-eventLoopDispatch :: Ptr EventLoop -> Int -> IO Int
-eventLoopDispatch loop timeout = do
+eventLoopDispatch :: (MonadIO m) => Ptr EventLoop -> Int -> m Int
+eventLoopDispatch loop timeout = liftIO $ do
   result <- c_eventLoopDispatch loop (fromIntegral timeout)
   releaseCallbacks
   pure (fromIntegral result)
@@ -126,12 +133,13 @@ releaseCallbacks = do
   mapM_ freeHaskellFunPtr callbacks
 
 -- | Runs the action with the data of the signal every time the signal is
--- emitted. A Haskell exception in the action is reported and dropped, since it
+-- emitted, in the monad of the caller, which has to allow running it from the
+-- thread which emits. A Haskell exception in the action is reported and dropped, since it
 -- could not cross into C.
-listen :: Ptr Signal -> (Ptr a -> IO ()) -> IO Listener
-listen signal action = do
+listen :: (MonadUnliftIO m) => Ptr Signal -> (Ptr a -> m ()) -> m Listener
+listen signal action = withRunInIO $ \run -> do
   callback <- wrapCallback $ \_ payload -> do
-    result <- try (action (castPtr payload))
+    result <- try (run (action (castPtr payload)))
     case result of
       Left exception -> hPutStrLn stderr ("[hswlroots] listener failed: " ++ show (exception :: SomeException))
       Right () -> pure ()
@@ -140,22 +148,28 @@ listen signal action = do
   pure (Listener raw callback)
 
 -- | Stops listening. Allowed inside of the action of the listener itself.
-unlisten :: Listener -> IO ()
-unlisten (Listener raw callback) = do
+unlisten :: (MonadIO m) => Listener -> m ()
+unlisten (Listener raw callback) = liftIO $ do
   c_unlisten raw
   atomicModifyIORef' unusedCallbacks (\old -> (callback : old, ()))
 
 -- Signals of our own, which have no owner in wlroots ----------------------------
 
 foreign import ccall unsafe "hswlr_signal_new"
-  newSignal :: IO (Ptr Signal)
+  c_newSignal :: IO (Ptr Signal)
+
+newSignal :: (MonadIO m) => m (Ptr Signal)
+newSignal = liftIO c_newSignal
 
 foreign import ccall safe "hswlr_signal_emit"
   c_emitSignal :: Ptr Signal -> Ptr () -> IO ()
 
 foreign import ccall unsafe "hswlr_signal_free"
-  freeSignal :: Ptr Signal -> IO ()
+  c_freeSignal :: Ptr Signal -> IO ()
+
+freeSignal :: (MonadIO m) => Ptr Signal -> m ()
+freeSignal a = liftIO (c_freeSignal a)
 
 -- | Emits the signal, with the pointer as its data.
-emitSignal :: Ptr Signal -> Ptr a -> IO ()
-emitSignal signal payload = c_emitSignal signal (castPtr payload) >> releaseCallbacks
+emitSignal :: (MonadIO m) => Ptr Signal -> Ptr a -> m ()
+emitSignal signal payload = liftIO $ c_emitSignal signal (castPtr payload) >> releaseCallbacks

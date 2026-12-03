@@ -32,6 +32,7 @@ module Wlroots.Buffer
 where
 
 import Control.Monad (void)
+import Control.Monad.IO.Class (MonadIO (..))
 import Data.Int (Int64)
 import Data.Word (Word32, Word64, Word8)
 import Foreign.C.Types (CInt (..))
@@ -66,8 +67,8 @@ foreign import ccall unsafe "hswlr_surface_buffer"
 -- | The buffer which the surface shows, if there is one. wlroots lets go of it
 -- as soon as the listeners of the commit have run, so it can only be used inside
 -- of them, unless it is locked with 'bufferLock'.
-surfaceBuffer :: Ptr Surface -> IO (Maybe (Ptr Buffer))
-surfaceBuffer surface = do
+surfaceBuffer :: (MonadIO m) => Ptr Surface -> m (Maybe (Ptr Buffer))
+surfaceBuffer surface = liftIO $ do
   buffer <- c_surfaceBuffer surface
   pure (if buffer == nullPtr then Nothing else Just buffer)
 
@@ -75,32 +76,41 @@ foreign import ccall unsafe "wlr_buffer_lock"
   c_bufferLock :: Ptr Buffer -> IO (Ptr Buffer)
 
 -- | Keeps the buffer alive, and unreleased to the client, until it is unlocked.
-bufferLock :: Ptr Buffer -> IO ()
-bufferLock buffer = void (c_bufferLock buffer)
+bufferLock :: (MonadIO m) => Ptr Buffer -> m ()
+bufferLock buffer = liftIO $ void (c_bufferLock buffer)
+
+foreign import ccall unsafe "wlr_buffer_unlock"
+  c_bufferUnlock :: Ptr Buffer -> IO ()
 
 -- | Lets go of a lock. The buffer is released once nothing holds it.
-foreign import ccall unsafe "wlr_buffer_unlock"
-  bufferUnlock :: Ptr Buffer -> IO ()
+bufferUnlock :: (MonadIO m) => Ptr Buffer -> m ()
+bufferUnlock a = liftIO (c_bufferUnlock a)
 
 foreign import ccall unsafe "hswlr_buffer_size"
   c_bufferSize :: Ptr Buffer -> Ptr CInt -> Ptr CInt -> IO ()
 
 -- | The width and the height in pixels.
-bufferSize :: Ptr Buffer -> IO (Int, Int)
-bufferSize buffer =
+bufferSize :: (MonadIO m) => Ptr Buffer -> m (Int, Int)
+bufferSize buffer = liftIO $
   alloca $ \width -> alloca $ \height -> do
     c_bufferSize buffer width height
     w <- fromIntegral <$> peek width
     h <- fromIntegral <$> peek height
     pure (w, h)
 
--- | Emitted when the buffer is destroyed.
 foreign import ccall unsafe "hswlr_buffer_destroy"
-  bufferDestroy :: Ptr Buffer -> IO (Ptr Signal)
+  c_bufferDestroy :: Ptr Buffer -> IO (Ptr Signal)
+
+-- | Emitted when the buffer is destroyed.
+bufferDestroy :: (MonadIO m) => Ptr Buffer -> m (Ptr Signal)
+bufferDestroy a = liftIO (c_bufferDestroy a)
+
+foreign import ccall unsafe "hswlr_shm_create"
+  c_shmCreate :: Ptr Display -> IO (Ptr Shm)
 
 -- | Creates the @wl_shm@ global, which offers ARGB8888 and XRGB8888.
-foreign import ccall unsafe "hswlr_shm_create"
-  shmCreate :: Ptr Display -> IO (Ptr Shm)
+shmCreate :: (MonadIO m) => Ptr Display -> m (Ptr Shm)
+shmCreate a = liftIO (c_shmCreate a)
 
 foreign import ccall unsafe "hswlr_surface_damage"
   c_surfaceDamage :: Ptr Surface -> Ptr CInt -> Ptr CInt -> Ptr CInt -> Ptr CInt -> IO CInt
@@ -108,8 +118,8 @@ foreign import ccall unsafe "hswlr_surface_damage"
 -- | The box around what the last commit has damaged, in pixels of the buffer.
 -- Nothing if it has damaged nothing. A commit which changes the size of the
 -- buffer damages all of it.
-surfaceDamage :: Ptr Surface -> IO (Maybe Box)
-surfaceDamage surface =
+surfaceDamage :: (MonadIO m) => Ptr Surface -> m (Maybe Box)
+surfaceDamage surface = liftIO $
   alloca $ \x -> alloca $ \y -> alloca $ \width -> alloca $ \height -> do
     found <- c_surfaceDamage surface x y width height
     if found == 0
@@ -125,8 +135,8 @@ foreign import ccall unsafe "hswlr_surface_opaque"
 
 -- | Whether every pixel of the surface is opaque, so that it hides what is
 -- behind it.
-surfaceOpaque :: Ptr Surface -> IO Bool
-surfaceOpaque surface = (/= 0) <$> c_surfaceOpaque surface
+surfaceOpaque :: (MonadIO m) => Ptr Surface -> m Bool
+surfaceOpaque surface = liftIO $ (/= 0) <$> c_surfaceOpaque surface
 
 foreign import ccall unsafe "hswlr_buffer_copy_bgra"
   c_bufferCopyBgra :: Ptr Buffer -> Ptr Word8 -> Word32 -> CInt -> CInt -> CInt -> CInt -> IO CInt
@@ -136,17 +146,18 @@ foreign import ccall unsafe "hswlr_buffer_copy_bgra"
 -- holds rows of the given stride in bytes. A buffer without alpha comes out
 -- opaque. Returns False if the buffer cannot be read, for instance because it
 -- is not in shared memory.
-bufferCopyBgra :: Ptr Buffer -> Ptr Word8 -> Int -> Box -> IO Bool
+bufferCopyBgra :: (MonadIO m) => Ptr Buffer -> Ptr Word8 -> Int -> Box -> m Bool
 bufferCopyBgra buffer destination stride (Box x y width height) =
-  (/= 0)
-    <$> c_bufferCopyBgra
-      buffer
-      destination
-      (fromIntegral stride)
-      (fromIntegral x)
-      (fromIntegral y)
-      (fromIntegral width)
-      (fromIntegral height)
+  liftIO $
+    (/= 0)
+      <$> c_bufferCopyBgra
+        buffer
+        destination
+        (fromIntegral stride)
+        (fromIntegral x)
+        (fromIntegral y)
+        (fromIntegral width)
+        (fromIntegral height)
 
 foreign import ccall unsafe "hswlr_linux_dmabuf_create"
   c_linuxDmabufCreate :: Ptr Display -> Word64 -> IO (Ptr LinuxDmabuf)
@@ -154,8 +165,8 @@ foreign import ccall unsafe "hswlr_linux_dmabuf_create"
 -- | Creates the @linux-dmabuf-v1@ global. It offers ARGB8888 and XRGB8888 in the
 -- linear layout, to be allocated on the DRM device with the given number (the
 -- @dev_t@ of its render node).
-linuxDmabufCreate :: Ptr Display -> Word64 -> IO (Ptr LinuxDmabuf)
-linuxDmabufCreate = c_linuxDmabufCreate
+linuxDmabufCreate :: (MonadIO m) => Ptr Display -> Word64 -> m (Ptr LinuxDmabuf)
+linuxDmabufCreate display device = liftIO (c_linuxDmabufCreate display device)
 
 -- | One plane of a DMA-BUF.
 data Plane = Plane
@@ -182,8 +193,8 @@ foreign import ccall unsafe "hswlr_buffer_dmabuf"
 -- | The attributes of the buffer, if it is a DMA-BUF. The file descriptors
 -- belong to the buffer: duplicate one to keep it, since it is closed when the
 -- buffer is destroyed.
-bufferDmabuf :: Ptr Buffer -> IO (Maybe Dmabuf)
-bufferDmabuf buffer =
+bufferDmabuf :: (MonadIO m) => Ptr Buffer -> m (Maybe Dmabuf)
+bufferDmabuf buffer = liftIO $
   allocaArray 17 $ \out -> do
     found <- c_bufferDmabuf buffer out
     if found == 0
@@ -213,8 +224,8 @@ foreign import ccall unsafe "hswlr_dmabuf_ready"
 -- the frame the client meant to show. A client which draws with a GPU commits
 -- before the GPU is done, and the kernel keeps the fence of the drawing with the
 -- buffer. A buffer which cannot say, as on a kernel without that, counts as done.
-dmabufReady :: Dmabuf -> IO Bool
-dmabufReady attributes = case dmabufPlanes attributes of
+dmabufReady :: (MonadIO m) => Dmabuf -> m Bool
+dmabufReady attributes = liftIO $ case dmabufPlanes attributes of
   Plane fd _ _ : _ -> (/= 0) <$> c_dmabufReady (fromIntegral fd)
   [] -> pure True
 
@@ -227,8 +238,8 @@ foreign import ccall safe "hswlr_dmabuf_copy_bgra"
 -- it works on any GPU whose memory the CPU can reach, and the access waits for
 -- whoever is still drawing on it. Returns False if the buffer cannot be mapped or
 -- has a format which is not ARGB8888 or XRGB8888.
-dmabufCopyBgra :: Dmabuf -> Ptr Word8 -> Int -> Box -> IO Bool
-dmabufCopyBgra attributes destination stride (Box x y width height) =
+dmabufCopyBgra :: (MonadIO m) => Dmabuf -> Ptr Word8 -> Int -> Box -> m Bool
+dmabufCopyBgra attributes destination stride (Box x y width height) = liftIO $
   case dmabufPlanes attributes of
     [Plane fd offset rowBytes] ->
       (/= 0)

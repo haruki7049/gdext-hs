@@ -6,9 +6,8 @@ module VrSandbox
   )
 where
 
-import Control.Monad (foldM, forM, forM_, replicateM, unless, when)
+import Control.Monad (forM, forM_, replicateM, when)
 import Control.Monad.IO.Class (liftIO)
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Foreign.Ptr (nullPtr)
 import Godot.Class (ClassSpec (..), Virtual (Virtual), peekDouble)
@@ -69,8 +68,10 @@ import Godot.Core (Basis (..), Color (..), GodotM, Object (..), Transform3D (..)
 import Godot.Utility (gdPrint)
 import Godot.Variant (Variant (VariantFloat, VariantString))
 import System.Environment (lookupEnv)
+import UnliftIO.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import VrSandbox.Grab
 import VrSandbox.Hand
+import VrSandbox.Judge
 import qualified VrSandbox.Smoke as Smoke
 
 -- | State of one @VrSandbox@ node.
@@ -79,37 +80,42 @@ data Node = Node
     running :: IORef (Maybe Running)
   }
 
--- | What @_ready@ builds.
+-- | What @_ready@ builds, and what changes while the game runs.
 data Running = Running
   { hands :: [Hand],
     balls :: [Object],
-    -- | The OpenXR interface, while the physics rate still has to follow the
-    -- refresh rate of the headset
-    pendingRate :: IORef (Maybe Object),
-    smoke :: Maybe SmokeTest
+    fakes :: Maybe Fakes,
+    play :: Play
   }
 
--- | The nodes and the state of one hand.
+data Play = Play
+  { -- | The state of each hand, in the order of 'hands'
+    grabs :: [Grab],
+    -- | The OpenXR interface, while the physics rate still has to follow the
+    -- refresh rate of the headset
+    pendingRate :: Maybe Object,
+    -- | What the smoke test has seen
+    smokeLog :: SmokeLog
+  }
+
+-- | The nodes of one hand.
 data Hand = Hand
-  { -- | The name of the tracker of the bare hand, which also tells the hands
-    -- apart
+  { -- | The name of the tracker of the bare hand
     handName :: String,
     controller :: Object,
     controllerMarker :: Object,
     -- | One marker for every joint of a bare hand
-    jointMarkers :: [Object],
-    grab :: IORef Grab
+    jointMarkers :: [Object]
   }
 
-data SmokeTest = SmokeTest
-  { frame :: IORef Int,
-    fakeController :: Object,
-    fakeHand :: Object,
-    -- | The names of the checks which have passed
-    passed :: IORef [String],
-    -- | The balls which have reached the floor
-    landed :: IORef [Int]
+-- | The trackers which the smoke test registers
+data Fakes = Fakes
+  { fakeController :: Object,
+    fakeHand :: Object
   }
+
+changePlay :: Node -> (Play -> Play) -> GodotM ()
+changePlay node f = modifyIORef' (running node) (fmap (\run -> run {play = f (play run)}))
 
 -- | The class registered as @VrSandbox@, derived from @Node3D@.
 vrSandbox :: ClassSpec Node
@@ -117,7 +123,7 @@ vrSandbox =
   ClassSpec
     { className = "VrSandbox",
       parentName = "Node3D",
-      newInstance = \object -> Node object <$> liftIO (newIORef Nothing),
+      newInstance = \object -> Node object <$> newIORef Nothing,
       virtuals =
         [ Virtual "_ready" $ \node _ -> ready node,
           Virtual "_physics_process" $ \node arguments -> do
@@ -175,18 +181,19 @@ ready node = do
   made <- forM (zip ballStarts ballColors) $ uncurry (buildBall (self node))
 
   openxr <- if testing then pure Nothing else startXR (self node)
-  test <- if testing then Just <$> startSmoke else pure Nothing
-  run <- Running built made <$> liftIO (newIORef openxr) <*> pure test
-  liftIO $ writeIORef (running node) (Just run)
+  trackers <- if testing then Just <$> startSmoke else pure Nothing
+  let first = Play (newGrab <$ built) openxr newSmokeLog
+  writeIORef (running node) (Just (Running built made trackers first))
 
 physicsProcess :: Node -> Double -> GodotM ()
 physicsProcess node delta = do
-  current <- liftIO (readIORef (running node))
+  current <- readIORef (running node)
   forM_ current $ \run -> do
-    forM_ (smoke run) scriptedInput
-    followRefreshRate run
-    forM_ (hands run) (updateHand run delta)
-    forM_ (smoke run) (observe node run)
+    let now = frame (smokeLog (play run))
+    forM_ (fakes run) (scriptedInput now)
+    followRefreshRate node
+    forM_ (zip [0 ..] (hands run)) $ uncurry (updateHand node delta)
+    forM_ (fakes run) (observe node)
 
 -- Scene -----------------------------------------------------------------------
 
@@ -284,7 +291,7 @@ buildHand origin controllerTracker handTracker = do
     node3DSetVisible joint False
     addChild origin joint
     pure joint
-  Hand handTracker device marker joints <$> liftIO (newIORef newGrab)
+  pure (Hand handTracker device marker joints)
 
 -- OpenXR ----------------------------------------------------------------------
 
@@ -309,15 +316,15 @@ startXR root = do
 
 -- | Runs the physics as often as the headset shows a frame. The refresh rate is
 -- known only once the session runs.
-followRefreshRate :: Running -> GodotM ()
-followRefreshRate run = do
-  pending <- liftIO (readIORef (pendingRate run))
-  forM_ pending $ \openxr -> do
+followRefreshRate :: Node -> GodotM ()
+followRefreshRate node = do
+  current <- readIORef (running node)
+  forM_ (current >>= pendingRate . play) $ \openxr -> do
     rate <- openXRInterfaceGetDisplayRefreshRate openxr
     when (rate > 0) $ do
       engine <- engineSingleton
       engineSetPhysicsTicksPerSecond engine (round rate)
-      liftIO $ writeIORef (pendingRate run) Nothing
+      changePlay node (\p -> p {pendingRate = Nothing})
       say ("[VR] Physics at " ++ show (round rate :: Int) ++ " Hz.")
 
 isNull :: Object -> Bool
@@ -344,16 +351,11 @@ jointPosition tracker joint = transform3DOrigin <$> xrHandTrackerGetHandJointTra
 readTracked :: Object -> GodotM (Maybe TrackedReading)
 readTracked tracker = do
   flags <- mapM (xrHandTrackerGetHandJointFlags tracker) [thumbTipJoint, indexTipJoint]
-  if any (\f -> even (f `div` positionValid)) flags
+  if not (all positionKnown flags)
     then pure Nothing
     else do
-      -- HandTrackingSource: unknown, unobstructed, controller, not tracked
-      from <- xrHandTrackerGetHandTrackingSource tracker
-      let kind = case from of
-            0 -> UnknownSource
-            1 -> Unobstructed
-            _ -> OtherSource
-      Just <$> (TrackedReading kind <$> jointPosition tracker thumbTipJoint <*> jointPosition tracker indexTipJoint)
+      from <- trackingSourceOf <$> xrHandTrackerGetHandTrackingSource tracker
+      Just <$> (TrackedReading from <$> jointPosition tracker thumbTipJoint <*> jointPosition tracker indexTipJoint)
 
 readController :: Object -> GodotM (Maybe ControllerReading)
 readController device = do
@@ -362,37 +364,36 @@ readController device = do
     then Just <$> (ControllerReading <$> node3DGetGlobalPosition device <*> xrController3DGetFloat device "grip")
     else pure Nothing
 
--- | Reads one hand, shows it, and does to the balls what it does.
-updateHand :: Running -> Double -> Hand -> GodotM ()
-updateHand run delta hand = do
+-- | Reads the hand with the number, shows it, and does to the balls what it does.
+updateHand :: Node -> Double -> Int -> Hand -> GodotM ()
+updateHand node delta own hand = do
   tracker <- findHandTracker (handName hand)
   bare <- maybe (pure Nothing) readTracked tracker
   device <- readController (controller hand)
   let reading = select bare device
   showHand hand tracker (source <$> reading)
 
-  taken <- fmap concat . forM (hands run) $ \other ->
-    if handName other == handName hand
-      then pure []
-      else maybe [] pure . held <$> liftIO (readIORef (grab other))
-  positions <- fmap concat . forM (zip [0 ..] (balls run)) $ \(number, ball) ->
-    if number `elem` taken
-      then pure []
-      else do
-        at <- node3DGetGlobalPosition ball
-        pure [(number, at)]
-  before <- liftIO (readIORef (grab hand))
-  let (after, effects) = step delta positions reading before
-  liftIO $ writeIORef (grab hand) after
-  forM_ effects perform
+  current <- readIORef (running node)
+  forM_ current $ \run -> do
+    let all' = grabs (play run)
+        taken = heldElsewhere own all'
+    positions <- forM [(number, ball) | (number, ball) <- zip [0 ..] (balls run), number `notElem` taken] $ \(number, ball) ->
+      (,) number <$> node3DGetGlobalPosition ball
+    forM_ (take 1 (drop own all')) $ \before -> do
+      let (after, effects) = step delta positions reading before
+      changePlay node (\p -> p {grabs = [if number == own then after else g | (number, g) <- zip [0 ..] (grabs p)]})
+      mapM_ (perform (balls run)) effects
+
+-- | Does to a ball what a hand does.
+perform :: [Object] -> Effect -> GodotM ()
+perform made effect = case effect of
+  Take number -> withBall number $ \ball -> rigidBody3DSetFreezeEnabled ball True
+  Carry number to -> withBall number $ \ball -> node3DSetGlobalPosition ball to
+  Release number speed -> withBall number $ \ball -> do
+    rigidBody3DSetFreezeEnabled ball False
+    rigidBody3DSetLinearVelocity ball speed
   where
-    perform effect = case effect of
-      Take number -> withBall number $ \ball -> rigidBody3DSetFreezeEnabled ball True
-      Carry number at -> withBall number $ \ball -> node3DSetGlobalPosition ball at
-      Release number speed -> withBall number $ \ball -> do
-        rigidBody3DSetFreezeEnabled ball False
-        rigidBody3DSetLinearVelocity ball speed
-    withBall number action = mapM_ action (take 1 (drop number (balls run)))
+    withBall number action = mapM_ action (take 1 (drop number made))
 
 showHand :: Hand -> Maybe Object -> Maybe Source -> GodotM ()
 showHand hand tracker used = do
@@ -405,7 +406,7 @@ showHand hand tracker used = do
 -- Smoke test ------------------------------------------------------------------
 
 -- | Registers the trackers of the script with the @XRServer@.
-startSmoke :: GodotM SmokeTest
+startSmoke :: GodotM Fakes
 startSmoke = do
   server <- xrServerSingleton
   device <- newXRControllerTracker
@@ -419,7 +420,7 @@ startSmoke = do
   xrTrackerSetTrackerName bare "/user/hand_tracker/right"
   xrServerAddTracker server bare
   say "[SMOKE] Started."
-  SmokeTest <$> liftIO (newIORef 0) <*> pure device <*> pure bare <*> liftIO (newIORef []) <*> liftIO (newIORef [])
+  pure (Fakes device bare)
 
 startOf :: Int -> Vector3
 startOf number = case drop number ballStarts of
@@ -430,82 +431,56 @@ translation :: Vector3 -> Transform3D
 translation = Transform3D (Basis (Vector3 1 0 0) (Vector3 0 1 0) (Vector3 0 0 1))
 
 -- | Moves the fake trackers to where the script has the hands in this frame.
-scriptedInput :: SmokeTest -> GodotM ()
-scriptedInput test = do
-  now <- liftIO (readIORef (frame test))
+scriptedInput :: Int -> Fakes -> GodotM ()
+scriptedInput now trackers = do
   let held' = Smoke.left (startOf Smoke.leftBall) now
       still = Vector3 0 0 0
   -- XR_TRACKING_CONFIDENCE_HIGH
-  xrPositionalTrackerSetPose (fakeController test) "grip" (translation (Smoke.posePosition held')) still still 2
-  xrPositionalTrackerSetInput (fakeController test) "grip" (VariantFloat (if Smoke.poseClosed held' then 1 else 0))
+  xrPositionalTrackerSetPose (fakeController trackers) "grip" (translation (Smoke.posePosition held')) still still 2
+  xrPositionalTrackerSetInput (fakeController trackers) "grip" (VariantFloat (if Smoke.poseClosed held' then 1 else 0))
 
-  let pinching = Smoke.right (startOf Smoke.rightBall) now
-      Vector3 x y z = Smoke.posePosition pinching
-      half = if Smoke.poseClosed pinching then 0.005 else 0.05
-      bare = fakeHand test
+  let (thumb, index) = Smoke.fingertips (Smoke.right (startOf Smoke.rightBall) now)
+      bare = fakeHand trackers
   xrHandTrackerSetHasTrackingData bare True
   -- HAND_TRACKING_SOURCE_UNOBSTRUCTED
   xrHandTrackerSetHandTrackingSource bare 1
-  forM_ [(thumbTipJoint, x - half), (indexTipJoint, x + half)] $ \(joint, at) -> do
+  forM_ [(thumbTipJoint, thumb), (indexTipJoint, index)] $ \(joint, to) -> do
     xrHandTrackerSetHandJointFlags bare joint positionValid
-    xrHandTrackerSetHandJointTransform bare joint (translation (Vector3 at y z))
+    xrHandTrackerSetHandJointTransform bare joint (translation to)
 
 -- | Notes what the balls do, and gives the verdict in the last frame.
-observe :: Node -> Running -> SmokeTest -> GodotM ()
-observe node run test = do
-  now <- liftIO (readIORef (frame test))
-  liftIO $ writeIORef (frame test) (now + 1)
-  let thrown =
-        [ ("controller", Smoke.leftBall, Smoke.left),
-          ("bare hand", Smoke.rightBall, Smoke.right)
-        ]
-  forM_ thrown $ \(name, number, script) ->
-    forM_ (take 1 (drop number (balls run))) $ \ball -> do
-      at@(Vector3 _ height depth) <- node3DGetGlobalPosition ball
-      Vector3 _ rise forward <- rigidBody3DGetLinearVelocity ball
-      let pass check ok = when ok $ liftIO $ modifyIORef' (passed test) ((name ++ ": " ++ check) :)
-      when (now == Smoke.carryFrame) $
-        pass "the ball follows the hand" (distance at (Smoke.posePosition (script (startOf number) now)) < 0.01)
-      when (now == Smoke.thrownFrame) $ pass "the ball is thrown forward" (forward < -1.5)
-      reached <- elem number <$> liftIO (readIORef (landed test))
-      when (not reached && height < 0.1) $ liftIO $ modifyIORef' (landed test) (number :)
-      before <- liftIO (readIORef (passed test))
-      unless ((name ++ ": the ball bounces off the floor") `elem` before) $
-        pass "the ball bounces off the floor" (reached && rise > 0.5)
-      when (now == Smoke.lastFrame) $ do
-        pass "the ball flew away" (depth < -1)
-        pass "the ball stays on the floor" (height > 0.9 * realToFrac ballRadius)
-  when (now == Smoke.lastFrame) $ finish node run test
+observe :: Node -> Fakes -> GodotM ()
+observe node trackers = do
+  current <- readIORef (running node)
+  forM_ current $ \run -> do
+    let before = smokeLog (play run)
+        thrown =
+          [ ("controller", Smoke.leftBall, Smoke.left),
+            ("bare hand", Smoke.rightBall, Smoke.right)
+          ]
+    samples <- forM [(name, number, script, ball) | (name, number, script) <- thrown, ball <- take 1 (drop number (balls run))] $ \(name, number, script, ball) ->
+      Sample name number
+        <$> node3DGetGlobalPosition ball
+        <*> rigidBody3DGetLinearVelocity ball
+        <*> pure (Smoke.posePosition (script (startOf number) (frame before)))
+    let after = judge ballRadius samples before
+    changePlay node (\p -> p {smokeLog = after})
+    untouched <- and <$> mapM stayed (zip [0 ..] (zip ballStarts (balls run)))
+    forM_ (verdict untouched after) (finish node trackers)
+  where
+    stayed (number, (start, ball))
+      | number `elem` [Smoke.leftBall, Smoke.rightBall] = pure True
+      | otherwise = (\to -> distance to start < 0.001) <$> node3DGetGlobalPosition ball
 
 -- | Prints the verdict and quits with its exit code.
-finish :: Node -> Running -> SmokeTest -> GodotM ()
-finish node run test = do
-  untouched <- foldM stayed True (zip [0 ..] (zip ballStarts (balls run)))
-  done <- liftIO (readIORef (passed test))
-  let expected =
-        [ name ++ ": " ++ check
-        | name <- ["controller", "bare hand"],
-          check <-
-            [ "the ball follows the hand",
-              "the ball is thrown forward",
-              "the ball bounces off the floor",
-              "the ball flew away",
-              "the ball stays on the floor"
-            ]
-        ]
-      checks = [(check, check `elem` done) | check <- expected] ++ [("the other balls stay in place", untouched)]
+finish :: Node -> Fakes -> [(String, Bool)] -> GodotM ()
+finish node trackers checks = do
   forM_ checks $ \(check, ok) -> say ("[SMOKE] " ++ (if ok then "ok: " else "FAILED: ") ++ check)
   say (if all snd checks then "[SMOKE] PASS" else "[SMOKE] FAIL")
   server <- xrServerSingleton
-  mapM_ (xrServerRemoveTracker server) [fakeController test, fakeHand test]
+  mapM_ (xrServerRemoveTracker server) [fakeController trackers, fakeHand trackers]
   tree <- nodeGetTree (self node)
   sceneTreeQuit tree (if all snd checks then 0 else 1)
-  where
-    stayed ok (number, (start, ball))
-      | number `elem` [Smoke.leftBall, Smoke.rightBall] = pure ok
-      | otherwise = do
-          at <- node3DGetGlobalPosition ball
-          pure (ok && distance at start < 0.001)
 
 say :: String -> GodotM ()
 say text = gdPrint (VariantString text) []
