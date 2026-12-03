@@ -14,6 +14,13 @@ module Godot.Core
     releasePendingValues,
     stringName,
 
+    -- * Calling into the engine
+    GodotM,
+    withContext,
+    askContext,
+    runGodot,
+    withRunInIO,
+
     -- * Values
     module Godot.Types,
     newOpaque,
@@ -71,6 +78,7 @@ where
 
 import Control.Exception (bracket_)
 import Control.Monad (forM_, when)
+import Control.Monad.IO.Class (MonadIO (..))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import qualified Data.Map.Strict as Map
@@ -99,6 +107,68 @@ data Context = Context
     -- | Every value which has to be released
     handles :: HandleStore
   }
+
+-- Calling into the engine -----------------------------------------------------
+
+-- | An action which calls into the engine. It is an 'IO' action which knows the
+-- 'Context', so the calls do not take it. Other 'IO' actions are used with
+-- 'liftIO'.
+--
+-- The library runs these actions: the setup of an extension and the virtual
+-- methods of its classes are written in this monad. They run on the thread of
+-- the engine which has called the extension.
+newtype GodotM a = GodotM (Context -> IO a)
+
+instance Functor GodotM where
+  fmap f (GodotM action) = GodotM (fmap f . action)
+  {-# INLINE fmap #-}
+
+instance Applicative GodotM where
+  pure value = GodotM (\_ -> pure value)
+  {-# INLINE pure #-}
+  GodotM function <*> GodotM argument = GodotM (\ctx -> function ctx <*> argument ctx)
+  {-# INLINE (<*>) #-}
+
+instance Monad GodotM where
+  GodotM action >>= next = GodotM (\ctx -> action ctx >>= runGodot ctx . next)
+  {-# INLINE (>>=) #-}
+
+instance MonadIO GodotM where
+  liftIO action = GodotM (const action)
+  {-# INLINE liftIO #-}
+
+instance MonadFail GodotM where
+  fail message = liftIO (fail message)
+
+-- | The action which does the given thing with the context. For bindings written
+-- by hand on top of "Godot.Interface".
+withContext :: (Context -> IO a) -> GodotM a
+withContext = GodotM
+{-# INLINE withContext #-}
+
+-- | The context of the running action.
+askContext :: GodotM Context
+askContext = GodotM pure
+
+-- | Runs the action with the context. It has to run on a thread on which calling
+-- into the engine is allowed.
+runGodot :: Context -> GodotM a -> IO a
+runGodot ctx (GodotM action) = action ctx
+{-# INLINE runGodot #-}
+
+-- | Gives an 'IO' action the means to run actions of the engine, for functions
+-- which take 'IO' callbacks, such as exception handlers or the listeners of
+-- another library:
+--
+-- > withRunInIO $ \run -> listen signal (\event -> run (handle event))
+--
+-- The same rule as for 'runGodot' applies to the thread which runs them.
+withRunInIO :: ((forall b. GodotM b -> IO b) -> IO a) -> GodotM a
+withRunInIO action = do
+  ctx <- askContext
+  liftIO (action (runGodot ctx))
+
+-- Context ---------------------------------------------------------------------
 
 -- | Has to be called on the main thread of the engine.
 newContext :: Interface -> Ptr () -> IO Context
@@ -138,8 +208,8 @@ stringName ctx text = do
 -- Values ----------------------------------------------------------------------
 
 -- | A new, empty value of an opaque built-in type, such as an @Array@.
-newOpaque :: forall a. (Opaque a) => Context -> IO a
-newOpaque ctx = do
+newOpaque :: forall a. (Opaque a) => GodotM a
+newOpaque = withContext $ \ctx -> do
   let variantType = opaqueType (Proxy :: Proxy a)
   value <- mallocBytes (opaqueSize (Proxy :: Proxy a))
   construct ctx variantType 0 value []
@@ -147,49 +217,53 @@ newOpaque ctx = do
     <$> newHandle (handles ctx) value (destroy ctx variantType value >> free value)
 
 -- | Instantiates an engine class derived from @RefCounted@.
-newRefCounted :: Context -> String -> IO Object
-newRefCounted ctx className = do
+newRefCounted :: String -> GodotM Object
+newRefCounted className = withContext $ \ctx -> do
   name <- stringName ctx className
   pointer <- classdbConstructObject2 (interface ctx) name
   let object = borrowedObject pointer
   -- NOTIFICATION_POSTINITIALIZE has to be sent after construction.
-  callMethod ctx "Object" "notification" 4023243586 object [argInt 0, argBool False]
-  _ <- callMethodReturning ctx "RefCounted" "init_ref" 2240911060 object [] :: IO Word8
-  adoptReference ctx pointer
+  runGodot ctx $ do
+    callMethod "Object" "notification" 4023243586 object [argInt 0, argBool False]
+    _ <- callMethodReturning "RefCounted" "init_ref" 2240911060 object [] :: GodotM Word8
+    adoptReference pointer
 
 -- | Instantiates an engine class which is not derived from @RefCounted@. The
 -- object lives until the engine or 'destroyObject' frees it.
-constructObject :: Context -> String -> IO Object
-constructObject ctx className = do
+constructObject :: String -> GodotM Object
+constructObject className = withContext $ \ctx -> do
   name <- stringName ctx className
   object <- borrowedObject <$> classdbConstructObject2 (interface ctx) name
   -- NOTIFICATION_POSTINITIALIZE has to be sent after construction.
-  callMethod ctx "Object" "notification" 4023243586 object [argInt 0, argBool False]
+  runGodot ctx $ callMethod "Object" "notification" 4023243586 object [argInt 0, argBool False]
   pure object
 
 -- | Frees an object which is not @RefCounted@. The object, and every other
 -- 'Object' referring to it, must not be used afterwards.
-destroyObject :: Context -> Object -> IO ()
-destroyObject ctx (Object pointer Nothing) = objectDestroy (interface ctx) pointer
-destroyObject _ (Object _ (Just _)) =
-  ioError (userError "A RefCounted object is freed by releasing its references")
+destroyObject :: Object -> GodotM ()
+destroyObject (Object pointer Nothing) =
+  withContext $ \ctx -> objectDestroy (interface ctx) pointer
+destroyObject (Object _ (Just _)) =
+  liftIO (ioError (userError "A RefCounted object is freed by releasing its references"))
 
 -- | The engine singleton with the name.
-singletonObject :: Context -> String -> IO Object
-singletonObject ctx name = do
+singletonObject :: String -> GodotM Object
+singletonObject name = withContext $ \ctx -> do
   namePointer <- stringName ctx name
   borrowedObject <$> globalGetSingleton (interface ctx) namePointer
 
 -- | Takes over a reference to a @RefCounted@ object, which is given back once
 -- the result is no longer used.
-adoptReference :: Context -> Ptr () -> IO Object
-adoptReference ctx pointer
+adoptReference :: Ptr () -> GodotM Object
+adoptReference pointer
   | pointer == nullPtr = pure (borrowedObject pointer)
-  | otherwise = Object pointer . Just <$> newHandle (handles ctx) pointer unreference
+  | otherwise = withContext $ \ctx ->
+      Object pointer . Just <$> newHandle (handles ctx) pointer (unreference ctx)
   where
-    unreference = do
+    unreference ctx = do
       isLast <-
-        callMethodReturning ctx "RefCounted" "unreference" 2240911060 (borrowedObject pointer) []
+        runGodot ctx $
+          callMethodReturning "RefCounted" "unreference" 2240911060 (borrowedObject pointer) []
       when (toBool (isLast :: Word8)) $
         objectDestroy (interface ctx) pointer
 
@@ -366,9 +440,10 @@ retainObject ctx pointer
         then pure (borrowedObject pointer)
         else do
           referenced <-
-            callMethodReturning ctx "RefCounted" "reference" 2240911060 (borrowedObject pointer) []
+            runGodot ctx $
+              callMethodReturning "RefCounted" "reference" 2240911060 (borrowedObject pointer) []
           if toBool (referenced :: Word8)
-            then adoptReference ctx pointer
+            then runGodot ctx (adoptReference pointer)
             else pure (borrowedObject nullPtr)
 
 peekOpaqueVariant :: forall a. (Opaque a) => Context -> Ptr () -> IO a
@@ -451,14 +526,14 @@ ptrcall ctx className method hash object arguments result = do
 
 -- | Calls a class method that returns nothing. The class name, method name and
 -- hash come from @extension_api.json@.
-callMethod :: Context -> String -> String -> Int64 -> Object -> [Arg] -> IO ()
-callMethod ctx className method hash object arguments =
+callMethod :: String -> String -> Int64 -> Object -> [Arg] -> GodotM ()
+callMethod className method hash object arguments = withContext $ \ctx ->
   ptrcall ctx className method hash object arguments nullPtr
 
 -- | Calls a class method that returns a plain value.
 callMethodReturning ::
-  (Storable r) => Context -> String -> String -> Int64 -> Object -> [Arg] -> IO r
-callMethodReturning ctx className method hash object arguments =
+  (Storable r) => String -> String -> Int64 -> Object -> [Arg] -> GodotM r
+callMethodReturning className method hash object arguments = withContext $ \ctx ->
   alloca $ \result -> do
     ptrcall ctx className method hash object arguments (castPtr result)
     peek result

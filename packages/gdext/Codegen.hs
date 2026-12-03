@@ -613,14 +613,21 @@ renderVariant api = do
 
 -- Godot.Builtin ---------------------------------------------------------------
 
--- | A generated function. Every one of them takes the context first.
+-- | A generated function. Every one of them is an action of @GodotM@.
 data Function = Function
   { functionName :: String,
-    -- | The names and types of the other parameters
+    -- | The names and types of the parameters
     functionParameters :: [(String, String)],
     functionResult :: String,
-    functionBody :: String
+    functionBody :: Body
   }
+
+-- | The right-hand side of a generated function.
+data Body
+  = -- | An 'IO' expression which uses the context as @ctx@
+    InContext String
+  | -- | An expression which is an action of @GodotM@ already
+    Direct String
 
 -- | How a value of a type appears in the generated code.
 data Kind
@@ -785,7 +792,7 @@ callableFunction api name self call m = do
         name
         (self ++ typed ++ extra)
         (maybe "()" haskellType result)
-        (resultOf Assigned result (call ++ " " ++ passed))
+        (InContext (resultOf Assigned result (call ++ " " ++ passed)))
     )
 
 -- | The functions of one built-in type. Haskell has the numbers and booleans
@@ -846,7 +853,7 @@ builtinFunctions api builtin
             (prefix ++ "New" ++ concatMap capitalize (constructorArguments c))
             typed
             (haskellType result)
-            (resultOf Constructed (Just result) call)
+            (InContext (resultOf Constructed (Just result) call))
         )
 
     operatorFunction o = do
@@ -888,7 +895,7 @@ builtinFunctions api builtin
             (prefix ++ "Op" ++ haskellName ++ suffix)
             (left ++ right)
             (haskellType result)
-            (resultOf Assigned (Just result) call)
+            (InContext (resultOf Assigned (Just result) call))
         )
 
     memberFunctions number field = do
@@ -913,12 +920,12 @@ builtinFunctions api builtin
             (prefix ++ "Member" ++ camelCase (fieldName field))
             [self]
             (haskellType kind)
-            (resultOf Assigned (Just kind) get),
+            (InContext (resultOf Assigned (Just kind) get)),
           Function
             (prefix ++ "SetMember" ++ camelCase (fieldName field))
             [self, ("value", haskellType kind)]
             (snd self)
-            set
+            (InContext set)
         ]
 
     constantFunction number c = do
@@ -932,12 +939,13 @@ builtinFunctions api builtin
             (prefix ++ "Constant" ++ camelCase (map toLower (constantName c)))
             []
             (haskellType kind)
-            ( unwords
-                [ "S.constant ctx",
-                  show number,
-                  show (constantName c),
-                  "(C.peekStorableVariant ctx " ++ show typeNumber ++ ")"
-                ]
+            ( InContext $
+                unwords
+                  [ "S.constant ctx",
+                    show number,
+                    show (constantName c),
+                    "(C.peekStorableVariant ctx " ++ show typeNumber ++ ")"
+                  ]
             )
         )
 
@@ -975,12 +983,12 @@ builtinFunctions api builtin
             (prefix ++ "GetIndexed")
             [self, index]
             (haskellType kind)
-            (resultOf Assigned (Just kind) get),
+            (InContext (resultOf Assigned (Just kind) get)),
           Function
             (prefix ++ "SetIndexed")
             [self, index, ("value", haskellType kind)]
             setResult
-            setBody
+            (InContext setBody)
         ]
 
     keyedFunctions number element = do
@@ -1004,8 +1012,8 @@ builtinFunctions api builtin
             (prefix ++ "GetKeyed")
             [self, key]
             (haskellType kind)
-            (resultOf Assigned (Just kind) get),
-          Function (prefix ++ "SetKeyed") [self, key, ("value", haskellType kind)] "()" set
+            (InContext (resultOf Assigned (Just kind) get)),
+          Function (prefix ++ "SetKeyed") [self, key, ("value", haskellType kind)] "()" (InContext set)
         ]
 
 renderFunction :: Function -> [String]
@@ -1014,11 +1022,15 @@ renderFunction f =
       ++ " :: "
       ++ intercalate
         " -> "
-        ("Context" : map snd (functionParameters f) ++ ["IO " ++ functionResult f]),
-    unwords (functionName f : "ctx" : map fst (functionParameters f)) ++ " =",
-    "  " ++ functionBody f,
+        (map snd (functionParameters f) ++ ["GodotM " ++ functionResult f]),
+    unwords (functionName f : map fst (functionParameters f)) ++ " =",
+    "  " ++ body,
     ""
   ]
+  where
+    body = case functionBody f of
+      InContext expression -> "C.withContext $ \\ctx -> " ++ expression
+      Direct expression -> expression
 
 -- | Renders the modules with the functions of the built-in types, one for each
 -- of 'letters'.
@@ -1040,7 +1052,7 @@ classFunctions api cls = do
     name = className cls
 
     constructors =
-      [ Function ("new" ++ name) [] "Object" (construction ++ " ctx " ++ show name)
+      [ Function ("new" ++ name) [] "Object" (Direct (construction ++ " " ++ show name))
       | classIsInstantiable cls
       ]
     construction
@@ -1052,7 +1064,7 @@ classFunctions api cls = do
           (fieldPrefix singleton ++ "Singleton")
           []
           "Object"
-          ("C.singletonObject ctx " ++ show singleton)
+          (Direct ("C.singletonObject " ++ show singleton))
       | (singleton, singletonClass) <- apiSingletons api,
         singletonClass == name
       ]
@@ -1150,7 +1162,7 @@ renderModule api name description functions =
             "",
             "import Data.Int (Int64)",
             "import Foreign.Ptr (Ptr)",
-            "import Godot.Core (Context)",
+            "import Godot.Core (GodotM)",
             "import qualified Godot.Core as C",
             "import qualified Godot.Support as S",
             -- Only the types: their fields could clash with the functions.

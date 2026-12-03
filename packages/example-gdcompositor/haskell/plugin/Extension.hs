@@ -9,6 +9,6 @@ import Godot.Class (registerClass)
 import Godot.Extension (Setup, exportExtension)
 
 setup :: Setup
-setup ctx _ = registerClass ctx (gdCompositor ctx)
+setup _ = registerClass gdCompositor
 
 $(exportExtension "godot_haskell_entry" 'setup)

@@ -164,6 +164,7 @@ test-suite tests
     Codegen
     CodegenSpec
     HandleSpec
+    MonadSpec
     Paths_gdext
 
   autogen-modules:  Paths_gdext

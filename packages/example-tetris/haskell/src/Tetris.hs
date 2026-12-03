@@ -8,6 +8,7 @@ module Tetris
 where
 
 import Control.Monad (forM, forM_, unless, when, zipWithM_)
+import Control.Monad.IO.Class (liftIO)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Foreign.Ptr (Ptr, castPtr)
 import Foreign.Storable (peek, peekElemOff)
@@ -48,7 +49,7 @@ import Godot.Classes.N (nodeAddChild, nodeGetTree)
 import Godot.Classes.O (objectIsClass)
 import Godot.Classes.R (renderingServerSetDefaultClearColor, renderingServerSingleton)
 import Godot.Classes.S (sceneTreeQuit)
-import Godot.Core (Color (..), Context, Object, Rect2 (..), Vector2 (..), borrowedObject)
+import Godot.Core (Color (..), GodotM, Object, Rect2 (..), Vector2 (..), borrowedObject)
 import Godot.Utility (gdPrint, gdRandi, gdRandomize)
 import Godot.Variant (Variant (VariantString))
 import System.Environment (lookupEnv)
@@ -83,147 +84,147 @@ data Smoke = Smoke
   }
 
 -- | The class registered as @Tetris@, derived from @Node2D@.
-tetris :: Context -> ClassSpec Node
-tetris ctx =
+tetris :: ClassSpec Node
+tetris =
   ClassSpec
     { className = "Tetris",
       parentName = "Node2D",
-      newInstance = \object -> Node object <$> newIORef Nothing,
+      newInstance = \object -> Node object <$> liftIO (newIORef Nothing),
       virtuals =
-        [ Virtual "_ready" $ \node _ -> ready ctx node,
+        [ Virtual "_ready" $ \node _ -> ready node,
           Virtual "_process" $ \node arguments -> do
             delta <- peekDouble arguments
-            process ctx node delta,
-          Virtual "_input" $ \node arguments -> input ctx node arguments,
-          Virtual "_draw" $ \node _ -> draw ctx node
+            process node delta,
+          Virtual "_input" $ \node arguments -> input node arguments,
+          Virtual "_draw" $ \node _ -> draw node
         ]
     }
 
 -- Virtual methods -------------------------------------------------------------
 
-ready :: Context -> Node -> IO ()
-ready ctx node = do
-  gdRandomize ctx
+ready :: Node -> GodotM ()
+ready node = do
+  gdRandomize
   -- Only the value 1 turns it on, as TETRIS_SMOKE=0 or an empty one does not mean it.
-  testing <- (== Just "1") <$> lookupEnv "TETRIS_SMOKE"
+  testing <- (== Just "1") <$> liftIO (lookupEnv "TETRIS_SMOKE")
   -- A fixed seed makes the smoke test the same every time.
-  seed <- if testing then pure 12345 else fromIntegral <$> gdRandi ctx
-  displayServer <- displayServerSingleton ctx
-  displayServerWindowSetTitle ctx displayServer "example-tetris: Tetris in Haskell" 0
-  renderingServer <- renderingServerSingleton ctx
+  seed <- if testing then pure 12345 else fromIntegral <$> gdRandi
+  displayServer <- displayServerSingleton
+  displayServerWindowSetTitle displayServer "example-tetris: Tetris in Haskell" 0
+  renderingServer <- renderingServerSingleton
   let Rgba r g b a = background
-  renderingServerSetDefaultClearColor ctx renderingServer (Color r g b a)
+  renderingServerSetDefaultClearColor renderingServer (Color r g b a)
 
   let first = newGame seed
   nodes <- forM (labels first) $ \label -> do
-    created <- newLabel ctx
-    controlAddThemeFontSizeOverride ctx created "font_size" (fromIntegral (labelSize label))
-    controlAddThemeColorOverride ctx created "font_color" (Color 0.92 0.94 1 1)
-    controlSetPosition ctx created (Vector2 (labelLeft label) (labelTop label)) False
-    controlSetSize ctx created (Vector2 (labelWidth label) 200) False
+    created <- newLabel
+    controlAddThemeFontSizeOverride created "font_size" (fromIntegral (labelSize label))
+    controlAddThemeColorOverride created "font_color" (Color 0.92 0.94 1 1)
+    controlSetPosition created (Vector2 (labelLeft label) (labelTop label)) False
+    controlSetSize created (Vector2 (labelWidth label) 200) False
     -- HORIZONTAL_ALIGNMENT_CENTER
-    labelSetHorizontalAlignment ctx created 1
-    nodeAddChild ctx (self node) created False 0
+    labelSetHorizontalAlignment created 1
+    nodeAddChild (self node) created False 0
     pure created
 
   testState <-
     if testing
-      then Just <$> (Smoke <$> newIORef 0 <*> newIORef 0 <*> newIORef False <*> newIORef False)
+      then Just <$> (Smoke <$> liftIO (newIORef 0) <*> liftIO (newIORef 0) <*> liftIO (newIORef False) <*> liftIO (newIORef False))
       else pure Nothing
-  built <- Running <$> newIORef first <*> newIORef newControl <*> pure nodes <*> newIORef [] <*> pure testState
-  writeIORef (running node) (Just built)
-  when testing $ say ctx "[SMOKE] Started."
+  built <- Running <$> liftIO (newIORef first) <*> liftIO (newIORef newControl) <*> pure nodes <*> liftIO (newIORef []) <*> pure testState
+  liftIO $ writeIORef (running node) (Just built)
+  when testing $ say "[SMOKE] Started."
 
-process :: Context -> Node -> Double -> IO ()
-process ctx node delta = do
-  current <- readIORef (running node)
+process :: Node -> Double -> GodotM ()
+process node delta = do
+  current <- liftIO (readIORef (running node))
   forM_ current $ \run -> do
-    forM_ (smoke run) (scriptedInput ctx)
+    forM_ (smoke run) scriptedInput
     -- A long frame, such as the first one, must not make the pieces jump.
     let dt = min 0.1 delta
-    (control', effects) <- advance dt <$> readIORef (control run)
-    writeIORef (control run) control'
-    modifyIORef' (game run) (update dt . \g -> foldl (flip apply) g effects)
-    observe run
-    showTexts ctx run
-    canvasItemQueueRedraw ctx (self node)
+    (control', effects) <- advance dt <$> liftIO (readIORef (control run))
+    liftIO $ writeIORef (control run) control'
+    liftIO $ modifyIORef' (game run) (update dt . \g -> foldl (flip apply) g effects)
+    liftIO (observe run)
+    showTexts run
+    canvasItemQueueRedraw (self node)
     forM_ (smoke run) $ \test -> do
-      count <- readIORef (frame test)
-      when (count == lastFrame) $ finish ctx node run test
+      count <- liftIO (readIORef (frame test))
+      when (count == lastFrame) $ finish node run test
 
 -- | Writes the texts into the labels, when they changed.
-showTexts :: Context -> Running -> IO ()
-showTexts ctx run = do
-  g <- readIORef (game run)
+showTexts :: Running -> GodotM ()
+showTexts run = do
+  g <- liftIO (readIORef (game run))
   let texts = map labelText (labels g)
-  before <- readIORef (shownTexts run)
+  before <- liftIO (readIORef (shownTexts run))
   unless (before == texts) $ do
-    zipWithM_ (labelSetText ctx) (labelNodes run) texts
-    writeIORef (shownTexts run) texts
+    zipWithM_ labelSetText (labelNodes run) texts
+    liftIO $ writeIORef (shownTexts run) texts
 
-draw :: Context -> Node -> IO ()
-draw ctx node = do
-  current <- readIORef (running node)
+draw :: Node -> GodotM ()
+draw node = do
+  current <- liftIO (readIORef (running node))
   forM_ current $ \run -> do
-    g <- readIORef (game run)
+    g <- liftIO (readIORef (game run))
     forM_ (rects g) $ \(Rect x y w h (Rgba r gr b a)) ->
       -- Filled, with the default width, not antialiased
-      canvasItemDrawRect ctx (self node) (Rect2 (Vector2 x y) (Vector2 w h)) (Color r gr b a) True (-1) False
+      canvasItemDrawRect (self node) (Rect2 (Vector2 x y) (Vector2 w h)) (Color r gr b a) True (-1) False
 
 -- | The events of the keyboard and of the gamepad.
-input :: Context -> Node -> Ptr (Ptr ()) -> IO ()
-input ctx node arguments = do
-  current <- readIORef (running node)
+input :: Node -> Ptr (Ptr ()) -> GodotM ()
+input node arguments = do
+  current <- liftIO (readIORef (running node))
   forM_ current $ \run -> do
     -- The argument points to the pointer to the event
-    first <- peekElemOff arguments 0
-    event <- borrowedObject <$> peek (castPtr first :: Ptr (Ptr ()))
-    key <- objectIsClass ctx event "InputEventKey"
-    button <- objectIsClass ctx event "InputEventJoypadButton"
-    motion <- objectIsClass ctx event "InputEventJoypadMotion"
+    first <- liftIO (peekElemOff arguments 0)
+    event <- borrowedObject <$> liftIO (peek (castPtr first :: Ptr (Ptr ())))
+    key <- objectIsClass event "InputEventKey"
+    button <- objectIsClass event "InputEventJoypadButton"
+    motion <- objectIsClass event "InputEventJoypadMotion"
     raw <-
       if key
-        then Just <$> (RawKey <$> inputEventKeyGetPhysicalKeycode ctx event <*> inputEventIsPressed ctx event <*> inputEventIsEcho ctx event)
+        then Just <$> (RawKey <$> inputEventKeyGetPhysicalKeycode event <*> inputEventIsPressed event <*> inputEventIsEcho event)
         else
           if button
-            then Just <$> (RawButton <$> inputEventJoypadButtonGetButtonIndex ctx event <*> inputEventIsPressed ctx event)
+            then Just <$> (RawButton <$> inputEventJoypadButtonGetButtonIndex event <*> inputEventIsPressed event)
             else
               if motion
-                then Just <$> (RawAxis <$> inputEventJoypadMotionGetAxis ctx event <*> inputEventJoypadMotionGetAxisValue ctx event)
+                then Just <$> (RawAxis <$> inputEventJoypadMotionGetAxis event <*> inputEventJoypadMotionGetAxisValue event)
                 else pure Nothing
     forM_ raw $ \event' -> do
-      forM_ (smoke run) $ \test -> modifyIORef' (received test) (+ 1)
-      (control', effects) <- handle event' <$> readIORef (control run)
-      writeIORef (control run) control'
-      modifyIORef' (game run) (\g -> foldl (flip apply) g effects)
+      forM_ (smoke run) $ \test -> liftIO $ modifyIORef' (received test) (+ 1)
+      (control', effects) <- handle event' <$> liftIO (readIORef (control run))
+      liftIO $ writeIORef (control run) control'
+      liftIO $ modifyIORef' (game run) (\g -> foldl (flip apply) g effects)
 
 -- Smoke test ------------------------------------------------------------------
 
 -- | Sends the events of the script which belong to this frame to the engine, as
 -- real events of the devices.
-scriptedInput :: Context -> Smoke -> IO ()
-scriptedInput ctx test = do
-  count <- readIORef (frame test)
-  writeIORef (frame test) (count + 1)
+scriptedInput :: Smoke -> GodotM ()
+scriptedInput test = do
+  count <- liftIO (readIORef (frame test))
+  liftIO $ writeIORef (frame test) (count + 1)
   forM_ [raw | (at, raw) <- script, at == count] $ \raw -> do
-    inputSingleton' <- inputSingleton ctx
+    inputSingleton' <- inputSingleton
     event <- case raw of
       RawKey code pressed _ -> do
-        e <- newInputEventKey ctx
-        inputEventKeySetPhysicalKeycode ctx e code
-        inputEventKeySetPressed ctx e pressed
+        e <- newInputEventKey
+        inputEventKeySetPhysicalKeycode e code
+        inputEventKeySetPressed e pressed
         pure e
       RawButton index pressed -> do
-        e <- newInputEventJoypadButton ctx
-        inputEventJoypadButtonSetButtonIndex ctx e index
-        inputEventJoypadButtonSetPressed ctx e pressed
+        e <- newInputEventJoypadButton
+        inputEventJoypadButtonSetButtonIndex e index
+        inputEventJoypadButtonSetPressed e pressed
         pure e
       RawAxis axis value -> do
-        e <- newInputEventJoypadMotion ctx
-        inputEventJoypadMotionSetAxis ctx e axis
-        inputEventJoypadMotionSetAxisValue ctx e value
+        e <- newInputEventJoypadMotion
+        inputEventJoypadMotionSetAxis e axis
+        inputEventJoypadMotionSetAxisValue e value
         pure e
-    inputParseInputEvent ctx inputSingleton' event
+    inputParseInputEvent inputSingleton' event
 
 -- | Notes what happened in the game, for the verdict of the smoke test.
 observe :: Running -> IO ()
@@ -234,12 +235,12 @@ observe run = forM_ (smoke run) $ \test -> do
   when (over && phase g == Playing) $ writeIORef (sawRestart test) True
 
 -- | Prints the verdict and quits with its exit code.
-finish :: Context -> Node -> Running -> Smoke -> IO ()
-finish ctx node run test = do
-  g <- readIORef (game run)
-  received' <- readIORef (received test)
-  over <- readIORef (sawGameOver test)
-  again <- readIORef (sawRestart test)
+finish :: Node -> Running -> Smoke -> GodotM ()
+finish node run test = do
+  g <- liftIO (readIORef (game run))
+  received' <- liftIO (readIORef (received test))
+  over <- liftIO (readIORef (sawGameOver test))
+  again <- liftIO (readIORef (sawRestart test))
   let expected = length script
       checks =
         [ ("every event reached _input", received' == expected),
@@ -247,11 +248,11 @@ finish ctx node run test = do
           ("a new game was started", again),
           ("the new game scored its hard drop", score g > 0)
         ]
-  say ctx ("[SMOKE] Events: " ++ show received' ++ "/" ++ show expected ++ ", score " ++ show (score g))
-  forM_ checks $ \(name, ok) -> say ctx ("[SMOKE] " ++ (if ok then "ok: " else "FAILED: ") ++ name)
-  say ctx (if all snd checks then "[SMOKE] PASS" else "[SMOKE] FAIL")
-  tree <- nodeGetTree ctx (self node)
-  sceneTreeQuit ctx tree (if all snd checks then 0 else 1)
+  say ("[SMOKE] Events: " ++ show received' ++ "/" ++ show expected ++ ", score " ++ show (score g))
+  forM_ checks $ \(name, ok) -> say ("[SMOKE] " ++ (if ok then "ok: " else "FAILED: ") ++ name)
+  say (if all snd checks then "[SMOKE] PASS" else "[SMOKE] FAIL")
+  tree <- nodeGetTree (self node)
+  sceneTreeQuit tree (if all snd checks then 0 else 1)
 
-say :: Context -> String -> IO ()
-say ctx text = gdPrint ctx (VariantString text) []
+say :: String -> GodotM ()
+say text = gdPrint (VariantString text) []

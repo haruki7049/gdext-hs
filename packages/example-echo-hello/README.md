@@ -70,16 +70,37 @@ local Godot executable, under `dist-newstyle`.
 | `Godot.Variant` | The `Variant` type | `VariantString` |
 | `Godot.Types` | `Object`, `Vector2`, `Color` and the other types | `Rect2` |
 
-The letter of a module is the first one of the class or type name. Every function
-takes the `Context` first, and a method then takes the object. Names are made of
-the class or type name and the name in Godot; utility functions start with `gd`.
-Enums are integers.
+The letter of a module is the first one of the class or type name. A method
+takes the object first. Names are made of the class or type name and the name in
+Godot; utility functions start with `gd`. Enums are integers.
+
+Every function which calls into the engine is an action of `GodotM`, from
+`Godot.Core`. It is an `IO` action which knows the context of the extension, so no
+call takes it. The setup of an extension and the virtual methods of its classes
+are written in this monad:
+
+```haskell
+ready :: Node -> GodotM ()
+ready node = do
+  label <- newLabel
+  labelSetText label "Hello"
+  nodeAddChild (self node) label False 0
+```
+
+- `liftIO` runs other `IO` actions, such as those on an `IORef`.
+
+- `withRunInIO` gives `IO` callbacks, such as exception handlers or the listeners
+  of another library, the means to call into the engine. They have to run on the
+  thread of the engine.
 
 - `RefCounted` objects and values such as arrays are released automatically.
+
 - Other objects created with a `new` function have to be freed with
   `destroyObject`, unless the engine takes them over, for example as children of
   a node.
+
 - Dividing an integer vector by zero crashes the process.
+
 - Creating an editor class in a game, or a second instance of a server or
   singleton class, can crash the engine.
 

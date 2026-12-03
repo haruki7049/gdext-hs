@@ -11,9 +11,9 @@ import Godot.Utility (gdPrint)
 import Godot.Variant (Variant (VariantString))
 
 setup :: Setup
-setup ctx version = do
-  unregister <- registerClass ctx (helloEcho ctx version)
-  gdPrint ctx (VariantString "[HASKELL] Registered the HelloEcho class.") []
+setup version = do
+  unregister <- registerClass (helloEcho version)
+  gdPrint (VariantString "[HASKELL] Registered the HelloEcho class.") []
   pure unregister
 
 $(exportExtension "godot_haskell_entry" 'setup)

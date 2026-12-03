@@ -13,6 +13,7 @@ where
 
 import Control.Exception (SomeException, catch, displayException)
 import Control.Monad (forM, forM_, unless)
+import Control.Monad.IO.Class (MonadIO (..))
 import Data.Word (Word32, Word8)
 import Foreign.C.Types (CDouble (..))
 import Foreign.Ptr (FunPtr, Ptr, castPtr, freeHaskellFunPtr, nullFunPtr, nullPtr)
@@ -55,14 +56,14 @@ foreign import ccall safe "hs_gd_register_class"
 data Virtual s = Virtual
   { virtualName :: String,
     -- | Receives the instance state and the pointers to the arguments.
-    virtualCall :: s -> Ptr (Ptr ()) -> IO ()
+    virtualCall :: s -> Ptr (Ptr ()) -> GodotM ()
   }
 
 data ClassSpec s = ClassSpec
   { className :: String,
     parentName :: String,
     -- | Creates the state of a new instance, given the engine object.
-    newInstance :: Object -> IO s,
+    newInstance :: Object -> GodotM s,
     virtuals :: [Virtual s]
   }
 
@@ -79,8 +80,8 @@ foreign import ccall "wrapper"
   wrapGetVirtual :: GetVirtual -> IO (FunPtr GetVirtual)
 
 -- | Reads the first argument of a virtual method as a @float@.
-peekDouble :: Ptr (Ptr ()) -> IO Double
-peekDouble arguments = do
+peekDouble :: (MonadIO m) => Ptr (Ptr ()) -> m Double
+peekDouble arguments = liftIO $ do
   first <- peekElemOff arguments 0
   CDouble value <- peek (castPtr first)
   pure value
@@ -94,8 +95,8 @@ guarded label fallback action =
     pure fallback
 
 -- | Registers the class and returns the action that unregisters it.
-registerClass :: Context -> ClassSpec s -> IO (IO ())
-registerClass ctx spec = do
+registerClass :: ClassSpec s -> GodotM (GodotM ())
+registerClass spec = withContext $ \ctx -> do
   let api = interface ctx
   name <- stringName ctx (className spec)
   parent <- stringName ctx (parentName spec)
@@ -106,7 +107,7 @@ registerClass ctx spec = do
       guarded (virtualName virtual) () $ do
         releasePendingValues ctx
         state <- deRefStablePtr (castPtrToStablePtr instancePtr)
-        virtualCall virtual state arguments
+        runGodot ctx (virtualCall virtual state arguments)
     pure (methodName, callback)
 
   create <- wrapCreateInstance $ \_classData notifyPostInitialize ->
@@ -114,11 +115,12 @@ registerClass ctx spec = do
       pointer <- classdbConstructObject2 api parent
       releasePendingValues ctx
       let object = borrowedObject pointer
-      state <- newInstance spec object
+      state <- runGodot ctx (newInstance spec object)
       stable <- newStablePtr state
       objectSetInstance api pointer name (castStablePtrToPtr stable)
       unless (notifyPostInitialize == 0) $
-        callMethod ctx "Object" "notification" 4023243586 object [argInt 0, argBool False]
+        runGodot ctx $
+          callMethod "Object" "notification" 4023243586 object [argInt 0, argBool False]
       pure pointer
 
   destroyInstance <- wrapFreeInstance $ \_classData instancePtr ->
@@ -145,7 +147,7 @@ registerClass ctx spec = do
     destroyInstance
     getVirtual
 
-  pure $ do
+  pure $ liftIO $ do
     classdbUnregisterExtensionClass api (library ctx) name
     freeHaskellFunPtr create
     freeHaskellFunPtr destroyInstance

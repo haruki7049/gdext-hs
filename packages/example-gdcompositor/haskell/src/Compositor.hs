@@ -18,6 +18,7 @@ import Compositor.Present
 import Compositor.Visibility (Rect (..), seen)
 import Compositor.Vulkan (initVulkan, probeDmabuf, renderNode)
 import Control.Monad (forM, forM_, unless, when)
+import Control.Monad.IO.Class (liftIO)
 import Data.Either (isRight)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
@@ -60,7 +61,7 @@ import Godot.Classes.S
     sprite2DSetTexture,
   )
 import Godot.Classes.T (newTexture2DRD, texture2DRDSetTextureRdRid)
-import Godot.Core (Context, Object (..), RID (..), Rect2 (..), Vector2 (..), borrowedObject)
+import Godot.Core (GodotM, Object (..), RID (..), Rect2 (..), Vector2 (..), borrowedObject, withRunInIO)
 import Godot.Utility (gdPrint)
 import Godot.Variant (Variant (VariantString))
 import System.Environment (lookupEnv)
@@ -111,8 +112,7 @@ data Window = Window
 
 -- | The compositor of one node.
 data World = World
-  { context :: Context,
-    parent :: Object,
+  { parent :: Object,
     presenter :: Presenter,
     display :: Ptr Display,
     loop :: Ptr EventLoop,
@@ -149,161 +149,167 @@ data Node = Node
   }
 
 -- | The class registered as @GdCompositor@, derived from @Node2D@.
-gdCompositor :: Context -> ClassSpec Node
-gdCompositor ctx =
+gdCompositor :: ClassSpec Node
+gdCompositor =
   ClassSpec
     { className = "GdCompositor",
       parentName = "Node2D",
-      newInstance = \object -> Node object <$> newIORef Nothing,
+      newInstance = \object -> Node object <$> liftIO (newIORef Nothing),
       virtuals =
-        [ Virtual "_ready" $ \node _ -> ready ctx node,
+        [ Virtual "_ready" $ \node _ -> ready node,
           Virtual "_process" $ \node arguments -> do
             delta <- peekDouble arguments
             process node delta,
-          Virtual "_input" $ \node arguments -> input ctx node arguments,
+          Virtual "_input" $ \node arguments -> input node arguments,
           Virtual "_exit_tree" $ \node _ -> stop node
         ]
     }
 
-say :: Context -> String -> IO ()
-say ctx text = gdPrint ctx (VariantString text) []
+say :: String -> GodotM ()
+say text = gdPrint (VariantString text) []
 
 -- Life cycle ------------------------------------------------------------------
 
-ready :: Context -> Node -> IO ()
-ready ctx node = do
-  created <- start ctx (self node)
-  writeIORef (world node) (Just created)
+ready :: Node -> GodotM ()
+ready node = do
+  created <- start (self node)
+  liftIO (writeIORef (world node) (Just created))
 
 -- | The device of the GPU which Godot renders with. The images of the windows are
 -- made on it, so the renderer has to be one which uses it (Forward+ or Mobile).
-presenterOf :: Context -> IO Presenter
-presenterOf ctx = do
-  server <- renderingServerSingleton ctx
-  device <- renderingServerGetRenderingDevice ctx server
+presenterOf :: GodotM Presenter
+presenterOf = do
+  server <- renderingServerSingleton
+  device <- renderingServerGetRenderingDevice server
   case device of
     Object pointer _
       | pointer == nullPtr ->
-          ioError (userError "The compositor needs a Vulkan renderer (Forward+ or Mobile): Godot has no RenderingDevice")
+          fail "The compositor needs a Vulkan renderer (Forward+ or Mobile): Godot has no RenderingDevice"
     _ -> pure ()
-  let handle index = intPtrToPtr . fromIntegral <$> renderingDeviceGetDriverResource ctx device index (RID 0) 0
+  let handle index = intPtrToPtr . fromIntegral <$> renderingDeviceGetDriverResource device index (RID 0) 0
   -- DRIVER_RESOURCE_VULKAN_DEVICE, _PHYSICAL_DEVICE and _INSTANCE
   vkDevice <- handle 0
   vkPhysical <- handle 1
   vkInstance <- handle 2
-  failure <- initVulkan vkInstance vkPhysical vkDevice
+  failure <- liftIO (initVulkan vkInstance vkPhysical vkDevice)
   forM_ failure $ \code ->
-    ioError (userError ("Vulkan could not be set up (code " ++ show code ++ ")"))
-  newPresenter ctx device
+    fail ("Vulkan could not be set up (code " ++ show code ++ ")")
+  liftIO (newPresenter device)
 
-start :: Context -> Object -> IO World
-start ctx object = do
-  presenterValue <- presenterOf ctx
-  displayPtr <- displayCreate
-  -- Without a renderer the compositor keeps the buffers of the clients as they
-  -- are, and the program reads them itself.
-  _ <- compositorCreate displayPtr 6 nullPtr
-  _ <- shmCreate displayPtr
-  -- Clients which draw with the GPU hand over their buffers as they are, if this
-  -- GPU takes them. If it does not, they draw in shared memory instead.
-  probe <- probeDmabuf
-  node <- renderNode
-  dmabuf <- case probe of
-    Right () | node /= 0 -> linuxDmabufCreate displayPtr node
-    _ -> pure nullPtr
-  when (dmabuf == nullPtr) $
-    say ctx $ case probe of
-      Left code -> "[gdcompositor] This GPU does not take DMA-BUFs (code " ++ show code ++ "); clients draw in shared memory"
-      Right () -> "[gdcompositor] There is no DRM render node, so DMA-BUFs are not offered; clients draw in shared memory"
-  _ <- subcompositorCreate displayPtr
-  _ <- dataDeviceManagerCreate displayPtr
-  shell <- xdgShellCreate displayPtr 6
-  seatPtr <- seatCreate displayPtr "seat0"
-  seatSetCapabilities seatPtr [HasPointer, HasKeyboard]
-  keyboardPtr <- keyboardCreate seatPtr
-  socket <- displayAddSocketAuto displayPtr
-  loopPtr <- displayGetEventLoop displayPtr
-  -- Many clients refuse to start without an output, which tells them how large the
-  -- screen is. It is as large as the game, and nothing is drawn on it.
-  Rect2 _ (Vector2 screenWidth screenHeight) <- canvasItemGetViewportRect ctx object
-  let size = (max 1 (round screenWidth), max 1 (round screenHeight))
-  backendPtr <- headlessBackendCreate displayPtr
-  _ <- backendStart backendPtr
-  madeOutput <- uncurry (outputCreate backendPtr displayPtr) size
-  when (isNothing madeOutput) $
-    say ctx "[gdcompositor] Could not make an output; clients which need one will not start"
-  sizeRef <- newIORef size
-  mode <- lookupEnv "GDCOMPOSITOR_DMABUF"
-  when (mode == Just "copy") $
-    say ctx "[gdcompositor] GDCOMPOSITOR_DMABUF=copy: DMA-BUFs are copied through the CPU, not imported"
-  created <-
-    World ctx object presenterValue displayPtr loopPtr seatPtr keyboardPtr
-      <$> newIORef Nothing
-      <*> newIORef Nothing
-      <*> newIORef []
-      <*> newIORef 0
-      <*> newIORef Nothing
-      <*> newIORef Nothing
-      <*> newIORef 0
-      <*> newIORef (isRight probe)
-      <*> pure (mode == Just "copy")
-      <*> pure backendPtr
-      <*> pure madeOutput
-      <*> pure sizeRef
-  signal <- xdgShellNewToplevel shell
-  listener <- listen signal (newToplevel created)
-  writeIORef (shellListener created) (Just listener)
-  case socket of
-    Just name -> say ctx ("[gdcompositor] Listening on " ++ name ++ ". Start a client with WAYLAND_DISPLAY=" ++ name)
-    Nothing -> say ctx "[gdcompositor] Could not open a Wayland socket (is XDG_RUNTIME_DIR set?)"
-  pure created
+start :: Object -> GodotM World
+start object = do
+  presenterValue <- presenterOf
+  -- wlroots calls its listeners from plain IO
+  withRunInIO $ \run -> do
+    displayPtr <- displayCreate
+    -- Without a renderer the compositor keeps the buffers of the clients as they
+    -- are, and the program reads them itself.
+    _ <- compositorCreate displayPtr 6 nullPtr
+    _ <- shmCreate displayPtr
+    -- Clients which draw with the GPU hand over their buffers as they are, if this
+    -- GPU takes them. If it does not, they draw in shared memory instead.
+    probe <- probeDmabuf
+    node <- renderNode
+    dmabuf <- case probe of
+      Right () | node /= 0 -> linuxDmabufCreate displayPtr node
+      _ -> pure nullPtr
+    when (dmabuf == nullPtr) $
+      run . say $ case probe of
+        Left code -> "[gdcompositor] This GPU does not take DMA-BUFs (code " ++ show code ++ "); clients draw in shared memory"
+        Right () -> "[gdcompositor] There is no DRM render node, so DMA-BUFs are not offered; clients draw in shared memory"
+    _ <- subcompositorCreate displayPtr
+    _ <- dataDeviceManagerCreate displayPtr
+    shell <- xdgShellCreate displayPtr 6
+    seatPtr <- seatCreate displayPtr "seat0"
+    seatSetCapabilities seatPtr [HasPointer, HasKeyboard]
+    keyboardPtr <- keyboardCreate seatPtr
+    socket <- displayAddSocketAuto displayPtr
+    loopPtr <- displayGetEventLoop displayPtr
+    -- Many clients refuse to start without an output, which tells them how large the
+    -- screen is. It is as large as the game, and nothing is drawn on it.
+    Rect2 _ (Vector2 screenWidth screenHeight) <- run (canvasItemGetViewportRect object)
+    let size = (max 1 (round screenWidth), max 1 (round screenHeight))
+    backendPtr <- headlessBackendCreate displayPtr
+    _ <- backendStart backendPtr
+    madeOutput <- uncurry (outputCreate backendPtr displayPtr) size
+    when (isNothing madeOutput) $
+      run $
+        say "[gdcompositor] Could not make an output; clients which need one will not start"
+    sizeRef <- newIORef size
+    mode <- lookupEnv "GDCOMPOSITOR_DMABUF"
+    when (mode == Just "copy") $
+      run $
+        say "[gdcompositor] GDCOMPOSITOR_DMABUF=copy: DMA-BUFs are copied through the CPU, not imported"
+    created <-
+      World object presenterValue displayPtr loopPtr seatPtr keyboardPtr
+        <$> newIORef Nothing
+        <*> newIORef Nothing
+        <*> newIORef []
+        <*> newIORef 0
+        <*> newIORef Nothing
+        <*> newIORef Nothing
+        <*> newIORef 0
+        <*> newIORef (isRight probe)
+        <*> pure (mode == Just "copy")
+        <*> pure backendPtr
+        <*> pure madeOutput
+        <*> pure sizeRef
+    signal <- xdgShellNewToplevel shell
+    listener <- listen signal (run . newToplevel created)
+    writeIORef (shellListener created) (Just listener)
+    case socket of
+      Just name -> run $ say ("[gdcompositor] Listening on " ++ name ++ ". Start a client with WAYLAND_DISPLAY=" ++ name)
+      Nothing -> run $ say "[gdcompositor] Could not open a Wayland socket (is XDG_RUNTIME_DIR set?)"
+    pure created
 
 -- | Stops listening before anything is destroyed, so that nothing calls back into
 -- the scene while it is being freed.
-stop :: Node -> IO ()
+stop :: Node -> GodotM ()
 stop node = do
-  current <- readIORef (world node)
+  current <- liftIO (readIORef (world node))
   forM_ current $ \w -> do
-    writeIORef (world node) Nothing
-    readIORef (shellListener w) >>= mapM_ unlisten
-    ws <- readIORef (windows w)
+    ws <- liftIO $ do
+      writeIORef (world node) Nothing
+      readIORef (shellListener w) >>= mapM_ unlisten
+      readIORef (windows w)
     forM_ ws $ \window -> do
-      readIORef (windowListeners window) >>= mapM_ unlisten
+      liftIO (readIORef (windowListeners window) >>= mapM_ unlisten)
       dropView w window
     -- The images and the locks on the buffers go once the GPU is done with them,
     -- while the buffers still have their clients
     drainGraveyard (presenter w)
-    keyboardDestroy (keyboard w)
-    backendDestroy (backend w)
-    displayDestroyClients (display w)
-    displayDestroy (display w)
+    liftIO $ do
+      keyboardDestroy (keyboard w)
+      backendDestroy (backend w)
+      displayDestroyClients (display w)
+      displayDestroy (display w)
 
-process :: Node -> Double -> IO ()
+process :: Node -> Double -> GodotM ()
 process node delta = do
-  current <- readIORef (world node)
+  current <- liftIO (readIORef (world node))
   forM_ current $ \w -> do
-    modifyIORef' (clock w) (+ round (delta * 1000))
+    liftIO (modifyIORef' (clock w) (+ round (delta * 1000)))
     syncOutput w
-    _ <- eventLoopDispatch (loop w) 0
-    ws <- readIORef (windows w)
+    _ <- liftIO (eventLoopDispatch (loop w) 0)
+    ws <- liftIO (readIORef (windows w))
     visible <- visibleWindows w ws
     forM_ ws $ \window -> do
-      mapped <- surfaceMapped (windowSurface window)
+      mapped <- liftIO (surfaceMapped (windowSurface window))
       -- A window which cannot be seen gets neither its pixels nor a frame, so its
       -- client stops drawing until it can be seen again
       when (mapped && windowId window `elem` visible) $ do
         upload w window
         -- Lets the client draw its next frame
-        surfaceSendFrameDone (windowSurface window)
+        liftIO (surfaceSendFrameDone (windowSurface window))
     -- Frees what is due first, so that the clients hear of the buffers which are
     -- released now in the same flush
     advanceFrame (presenter w)
-    displayFlushClients (display w)
+    liftIO (displayFlushClients (display w))
 
 -- Windows ---------------------------------------------------------------------
 
-newToplevel :: World -> Ptr Toplevel -> IO ()
-newToplevel w toplevel = do
+newToplevel :: World -> Ptr Toplevel -> GodotM ()
+newToplevel w toplevel = withRunInIO $ \run -> do
   surface <- toplevelSurface toplevel
   identifier <- readIORef (nextId w)
   writeIORef (nextId w) (identifier + 1)
@@ -319,9 +325,9 @@ newToplevel w toplevel = do
       <*> newIORef False
       <*> newIORef []
   commits <- surfaceCommit surface >>= \signal -> listen signal (\(_ :: Ptr ()) -> onCommit window)
-  maps <- surfaceMap surface >>= \signal -> listen signal (\(_ :: Ptr ()) -> onMap w window)
-  unmaps <- surfaceUnmap surface >>= \signal -> listen signal (\(_ :: Ptr ()) -> onUnmap w window)
-  destroys <- toplevelDestroy toplevel >>= \signal -> listen signal (\(_ :: Ptr ()) -> onDestroy w window)
+  maps <- surfaceMap surface >>= \signal -> listen signal (\(_ :: Ptr ()) -> run (onMap w window))
+  unmaps <- surfaceUnmap surface >>= \signal -> listen signal (\(_ :: Ptr ()) -> run (onUnmap w window))
+  destroys <- toplevelDestroy toplevel >>= \signal -> listen signal (\(_ :: Ptr ()) -> run (onDestroy w window))
   writeIORef (windowListeners window) [commits, maps, unmaps, destroys]
   modifyIORef' (windows w) (++ [window])
 
@@ -344,59 +350,61 @@ onCommit window = do
       writeIORef (windowBuffer window) current
       writeIORef (windowDirty window) True
 
-onMap :: World -> Window -> IO ()
+onMap :: World -> Window -> GodotM ()
 onMap w window = do
-  let ctx = context w
-  sprite <- newSprite2D ctx
-  sprite2DSetCentered ctx sprite False
+  sprite <- newSprite2D
+  sprite2DSetCentered sprite False
   -- Windows start at a place which depends on how many are shown already, not on
   -- how many exist: clients which start together would all get the same place,
   -- and the ones behind the first would be hidden entirely
-  others <- readIORef (windows w)
-  shown <- filterM' (\other -> isJust <$> readIORef (windowSprite other)) others
+  others <- liftIO (readIORef (windows w))
+  shown <- liftIO (filterM' (\other -> isJust <$> readIORef (windowSprite other)) others)
   let offset = fromIntegral (40 + 36 * (length shown `mod` 8)) :: Float
-  node2DSetPosition ctx sprite (Vector2 offset offset)
-  nodeAddChild ctx (parent w) sprite False 0
-  writeIORef (windowSprite window) (Just sprite)
-  writeIORef (windowDirty window) True
+  node2DSetPosition sprite (Vector2 offset offset)
+  nodeAddChild (parent w) sprite False 0
+  liftIO $ do
+    writeIORef (windowSprite window) (Just sprite)
+    writeIORef (windowDirty window) True
   focusWindow w window
 
 -- | The surface is no longer shown. The window may be mapped again.
-onUnmap :: World -> Window -> IO ()
+onUnmap :: World -> Window -> GodotM ()
 onUnmap w window = do
-  readIORef (windowSprite window) >>= mapM_ (nodeQueueFree (context w))
-  writeIORef (windowSprite window) Nothing
+  liftIO (readIORef (windowSprite window)) >>= mapM_ nodeQueueFree
+  liftIO (writeIORef (windowSprite window) Nothing)
   dropView w window
-  hover <- readIORef (hovered w)
-  when (hover == Just (windowId window)) $ do
+  hover <- liftIO (readIORef (hovered w))
+  when (hover == Just (windowId window)) $ liftIO $ do
     pointerClearFocus (seat w)
     writeIORef (hovered w) Nothing
-  focus <- readIORef (focused w)
+  focus <- liftIO (readIORef (focused w))
   when (focus == Just (windowId window)) $ do
-    writeIORef (focused w) Nothing
-    keyboardClearFocus (seat w)
-    -- The window below gets the focus
-    others <- filter ((/= windowId window) . windowId) <$> readIORef (windows w)
-    shown <- filterM' (\other -> isJust <$> readIORef (windowSprite other)) others
+    shown <- liftIO $ do
+      writeIORef (focused w) Nothing
+      keyboardClearFocus (seat w)
+      -- The window below gets the focus
+      others <- filter ((/= windowId window) . windowId) <$> readIORef (windows w)
+      filterM' (\other -> isJust <$> readIORef (windowSprite other)) others
     case reverse shown of
       next : _ -> focusWindow w next
       [] -> pure ()
 
-onDestroy :: World -> Window -> IO ()
+onDestroy :: World -> Window -> GodotM ()
 onDestroy w window = do
   onUnmap w window
-  readIORef (windowListeners window) >>= mapM_ unlisten
-  writeIORef (windowListeners window) []
-  modifyIORef' (windows w) (filter ((/= windowId window) . windowId))
+  liftIO $ do
+    readIORef (windowListeners window) >>= mapM_ unlisten
+    writeIORef (windowListeners window) []
+    modifyIORef' (windows w) (filter ((/= windowId window) . windowId))
 
-filterM' :: (a -> IO Bool) -> [a] -> IO [a]
+filterM' :: (Monad m) => (a -> m Bool) -> [a] -> m [a]
 filterM' predicate items = map fst . filter snd . zip items <$> mapM predicate items
 
 -- | Gives the focus to the window and brings it to the front.
-focusWindow :: World -> Window -> IO ()
+focusWindow :: World -> Window -> GodotM ()
 focusWindow w window = do
-  previous <- readIORef (focused w)
-  unless (previous == Just (windowId window)) $ do
+  previous <- liftIO (readIORef (focused w))
+  unless (previous == Just (windowId window)) $ liftIO $ do
     ws <- readIORef (windows w)
     forM_ (find ((== previous) . Just . windowId) ws) $ \old ->
       toplevelSetActivated (windowToplevel old) False
@@ -404,30 +412,31 @@ focusWindow w window = do
     keyboardEnter (keyboard w) (windowSurface window)
     writeIORef (focused w) (Just (windowId window))
   -- The window goes last, which is the front
-  modifyIORef' (windows w) $ \ws ->
+  liftIO $ modifyIORef' (windows w) $ \ws ->
     let (others, same) = partition ((/= windowId window) . windowId) ws in others ++ same
-  ordered <- readIORef (windows w)
+  ordered <- liftIO (readIORef (windows w))
   forM_ (zip [0 ..] ordered) $ \(level, other) ->
-    readIORef (windowSprite other) >>= mapM_ (\sprite -> canvasItemSetZIndex (context w) sprite level)
+    liftIO (readIORef (windowSprite other)) >>= mapM_ (`canvasItemSetZIndex` level)
 
 -- | Gives up what the window shows: its images, the DMA-BUFs it has made images,
 -- and the buffers it holds. The texture of its sprite stays, to be used again.
-dropView :: World -> Window -> IO ()
+dropView :: World -> Window -> GodotM ()
 dropView w window = do
-  view <- readIORef (windowView window)
+  view <- liftIO (readIORef (windowView window))
   -- The texture of the sprite lets go of the images first, so that Godot has no
   -- views of them left to free when they are freed
-  forM_ view $ \shown -> texture2DRDSetTextureRdRid (context w) (viewTexture shown) (RID 0)
-  forM_ (view >>= viewRing) (destroyRing (presenter w))
-  writeIORef (windowView window) Nothing
-  imports <- readIORef (windowImports window)
-  forM_ imports $ \(_, imported, listener) -> do
-    unlisten listener
-    freeImported (presenter w) imported
-  writeIORef (windowImports window) []
-  releaseBuffer window
-  releaseShown w window
-  writeIORef (windowOpaque window) False
+  forM_ view $ \shown -> texture2DRDSetTextureRdRid (viewTexture shown) (RID 0)
+  liftIO $ do
+    forM_ (view >>= viewRing) (destroyRing (presenter w))
+    writeIORef (windowView window) Nothing
+    imports <- readIORef (windowImports window)
+    forM_ imports $ \(_, imported, listener) -> do
+      unlisten listener
+      freeImported (presenter w) imported
+    writeIORef (windowImports window) []
+    releaseBuffer window
+    releaseShown w window
+    writeIORef (windowOpaque window) False
 
 -- | Lets go of the buffer which the window holds, so that the client may draw on
 -- it again.
@@ -446,77 +455,77 @@ releaseShown w window = do
   writeIORef (windowShown window) Nothing
 
 -- | Shows what the client has committed.
-upload :: World -> Window -> IO ()
+upload :: World -> Window -> GodotM ()
 upload w window = do
-  dirty <- readIORef (windowDirty window)
-  sprite <- readIORef (windowSprite window)
-  buffer <- readIORef (windowBuffer window)
+  dirty <- liftIO (readIORef (windowDirty window))
+  sprite <- liftIO (readIORef (windowSprite window))
+  buffer <- liftIO (readIORef (windowBuffer window))
   case (dirty, sprite, buffer) of
     (True, Just shown, Just current) -> do
-      attributes <- bufferDmabuf current
+      attributes <- liftIO (bufferDmabuf current)
       done <- case attributes of
         Just dmabuf -> presentDmabuf w window shown current dmabuf
         Nothing -> presentShared w window shown current (bufferCopyBgra current) >> pure True
       -- A frame which cannot be shown yet is tried again with the next one
-      when done $ writeIORef (windowDirty window) False
+      when done $ liftIO (writeIORef (windowDirty window) False)
     _ -> pure ()
 
 -- | The texture of the sprite of the window, made when it first shows something.
-textureOf :: World -> Window -> Object -> IO Object
-textureOf w window sprite = do
-  view <- readIORef (windowView window)
+textureOf :: Window -> Object -> GodotM Object
+textureOf window sprite = do
+  view <- liftIO (readIORef (windowView window))
   case view of
     Just current -> pure (viewTexture current)
     Nothing -> do
-      created <- newTexture2DRD (context w)
-      sprite2DSetTexture (context w) sprite created
+      created <- newTexture2DRD
+      sprite2DSetTexture sprite created
       pure created
 
 -- | Makes the sprite show the first pixels of its texture, as many as the
 -- window has. The texture of a DMA-BUF may be wider than that.
-showRegion :: World -> Object -> (Int, Int) -> IO ()
-showRegion w sprite (width, height) = do
-  sprite2DSetRegionEnabled (context w) sprite True
+showRegion :: Object -> (Int, Int) -> GodotM ()
+showRegion sprite (width, height) = do
+  sprite2DSetRegionEnabled sprite True
   sprite2DSetRegionRect
-    (context w)
     sprite
     (Rect2 (Vector2 0 0) (Vector2 (fromIntegral width) (fromIntegral height)))
 
 -- | Shows a buffer whose pixels the CPU copies, given the copy: its damaged box
 -- goes into the next image of the ring. That is a buffer in shared memory, or a
 -- DMA-BUF which is not imported.
-presentShared :: World -> Window -> Object -> Ptr Buffer -> (Ptr Word8 -> Int -> Box -> IO Bool) -> IO ()
+presentShared :: World -> Window -> Object -> Ptr Buffer -> (Ptr Word8 -> Int -> Box -> IO Bool) -> GodotM ()
 presentShared w window sprite current copy = do
-  size@(width, height) <- bufferSize current
-  old <- readIORef (windowView window)
+  size@(width, height) <- liftIO (bufferSize current)
+  old <- liftIO (readIORef (windowView window))
   ring <- case old >>= viewRing of
     Just existing | ringSize existing == size -> pure (Just existing)
     stale -> do
-      forM_ stale (destroyRing (presenter w))
+      liftIO (forM_ stale (destroyRing (presenter w)))
       newRing (presenter w) width height
-  texture <- textureOf w window sprite
-  writeIORef (windowView window) (Just (View texture size ring))
+  texture <- textureOf window sprite
+  liftIO (writeIORef (windowView window) (Just (View texture size ring)))
   when (fmap viewSize old /= Just size || isNothing (old >>= viewRing)) $
-    showRegion w sprite size
+    showRegion sprite size
   -- Pixels in shared memory are copied with an alpha of their own
   setOpaque w window sprite False
   forM_ ring $ \images -> do
-    rid <- writeRing images copy
-    forM_ rid (texture2DRDSetTextureRdRid (context w) texture)
+    rid <- liftIO (writeRing images copy)
+    forM_ rid (texture2DRDSetTextureRdRid texture)
   -- The pixels are in the image, so the client may have its buffer back
-  releaseBuffer window
-  releaseShown w window
+  liftIO $ do
+    releaseBuffer window
+    releaseShown w window
 
 -- | Shows a DMA-BUF: the GPU reads the memory of the client, which is kept
 -- locked while it does. If the GPU of Godot cannot take the buffer, or the import
 -- is switched off, the pixels are copied through the CPU instead. Returns False
 -- when the client has not finished drawing, so that the frame has to wait.
-presentDmabuf :: World -> Window -> Object -> Ptr Buffer -> Dmabuf -> IO Bool
+presentDmabuf :: World -> Window -> Object -> Ptr Buffer -> Dmabuf -> GodotM Bool
 presentDmabuf w window sprite current attributes = do
-  working <- readIORef (importWorks w)
+  working <- liftIO (readIORef (importWorks w))
   -- A client which draws with a GPU commits before the GPU is done. Showing the
   -- buffer then would show a frame which is half drawn.
-  finished <- dmabufReady attributes
+  finished <- liftIO (dmabufReady attributes)
   if not finished
     then pure False
     else
@@ -528,54 +537,55 @@ presentDmabuf w window sprite current attributes = do
     -- second, which would hold up the whole game. So a window which is slow to copy
     -- is copied less often, to cost a quarter of a frame at most.
     copyDmabuf = do
-      waiting <- readIORef (windowCooldown window)
+      waiting <- liftIO (readIORef (windowCooldown window))
       if waiting > 0
-        then writeIORef (windowCooldown window) (waiting - 1) >> pure False
+        then liftIO (writeIORef (windowCooldown window) (waiting - 1)) >> pure False
         else do
-          began <- getMonotonicTimeNSec
+          began <- liftIO getMonotonicTimeNSec
           presentShared w window sprite current (dmabufCopyBgra attributes)
-          end <- getMonotonicTimeNSec
+          end <- liftIO getMonotonicTimeNSec
           let milliseconds = fromIntegral (end - began) / 1000000 :: Double
-          writeIORef (windowCooldown window) (max 0 (ceiling (milliseconds / 4) - 1))
+          liftIO (writeIORef (windowCooldown window) (max 0 (ceiling (milliseconds / 4) - 1)))
           pure True
     importAndShow = do
-      imports <- readIORef (windowImports window)
+      imports <- liftIO (readIORef (windowImports window))
       imported <- case [imported | (buffer, imported, _) <- imports, buffer == current] of
         known : _ -> pure (Just known)
         [] -> do
           made <- importBuffer (presenter w) attributes
           case made of
             Left reason -> do
-              say (context w) ("[gdcompositor] " ++ reason ++ "; DMA-BUFs are copied through the CPU from now on")
-              writeIORef (importWorks w) False
+              say ("[gdcompositor] " ++ reason ++ "; DMA-BUFs are copied through the CPU from now on")
+              liftIO (writeIORef (importWorks w) False)
               pure Nothing
-            Right fresh -> do
+            Right fresh -> liftIO $ do
               signal <- bufferDestroy current
               listener <- listen signal (\(_ :: Ptr ()) -> forgetImport w window current)
               modifyIORef' (windowImports window) ((current, fresh, listener) :)
               pure (Just fresh)
       maybe copyDmabuf showImported imported
     showImported image = do
-      old <- readIORef (windowView window)
+      old <- liftIO (readIORef (windowView window))
       -- The images in shared memory are not needed any more
-      forM_ (old >>= viewRing) (destroyRing (presenter w))
-      texture <- textureOf w window sprite
+      liftIO (forM_ (old >>= viewRing) (destroyRing (presenter w)))
+      texture <- textureOf window sprite
       let size = (dmabufWidth attributes, dmabufHeight attributes)
-      writeIORef (windowView window) (Just (View texture size Nothing))
+      liftIO (writeIORef (windowView window) (Just (View texture size Nothing)))
       when (fmap viewSize old /= Just size || isJust (old >>= viewRing)) $
-        showRegion w sprite size
-      texture2DRDSetTextureRdRid (context w) texture (importedTexture image)
+        showRegion sprite size
+      texture2DRDSetTextureRdRid texture (importedTexture image)
       setOpaque w window sprite (importedOpaque image)
-      -- The buffer is what the GPU reads now. The one before it may go once the
-      -- frames which could still read it are over, unless it is the same.
-      previous <- readIORef (windowShown window)
-      forM_ previous $ \old' ->
-        if old' == current
-          then bufferUnlock old'
-          else unlockLater (presenter w) old'
-      writeIORef (windowShown window) (Just current)
-      -- The lock which the window held passed to windowShown
-      writeIORef (windowBuffer window) Nothing
+      liftIO $ do
+        -- The buffer is what the GPU reads now. The one before it may go once the
+        -- frames which could still read it are over, unless it is the same.
+        previous <- readIORef (windowShown window)
+        forM_ previous $ \old' ->
+          if old' == current
+            then bufferUnlock old'
+            else unlockLater (presenter w) old'
+        writeIORef (windowShown window) (Just current)
+        -- The lock which the window held passed to windowShown
+        writeIORef (windowBuffer window) Nothing
       pure True
 
 -- | The buffer has been destroyed, so the image which was made of it is not
@@ -593,18 +603,18 @@ forgetImport w window buffer = do
 
 -- | The window under the position, the front one first, and the position in the
 -- window.
-windowAt :: World -> Vector2 -> IO (Maybe (Window, Double, Double))
+windowAt :: World -> Vector2 -> GodotM (Maybe (Window, Double, Double))
 windowAt w (Vector2 x y) = do
-  ordered <- reverse <$> readIORef (windows w)
+  ordered <- liftIO (reverse <$> readIORef (windows w))
   go ordered
   where
     go [] = pure Nothing
     go (window : rest) = do
-      sprite <- readIORef (windowSprite window)
-      view <- readIORef (windowView window)
+      sprite <- liftIO (readIORef (windowSprite window))
+      view <- liftIO (readIORef (windowView window))
       case (sprite, view) of
         (Just shown, Just current) -> do
-          Vector2 left top <- node2DGetPosition (context w) shown
+          Vector2 left top <- node2DGetPosition shown
           let localX = realToFrac (x - left) :: Double
               localY = realToFrac (y - top) :: Double
               (width, height) = viewSize current
@@ -613,41 +623,41 @@ windowAt w (Vector2 x y) = do
             else go rest
         _ -> go rest
 
-input :: Context -> Node -> Ptr (Ptr ()) -> IO ()
-input ctx node arguments = do
-  current <- readIORef (world node)
+input :: Node -> Ptr (Ptr ()) -> GodotM ()
+input node arguments = do
+  current <- liftIO (readIORef (world node))
   forM_ current $ \w -> do
     -- The argument points to the pointer to the event
-    first <- peekElemOff arguments 0
-    event <- borrowedObject <$> peek (castPtr first :: Ptr (Ptr ()))
-    motion <- objectIsClass ctx event "InputEventMouseMotion"
-    button <- objectIsClass ctx event "InputEventMouseButton"
-    key <- objectIsClass ctx event "InputEventKey"
-    time <- readIORef (clock w)
+    first <- liftIO (peekElemOff arguments 0)
+    event <- borrowedObject <$> liftIO (peek (castPtr first :: Ptr (Ptr ())))
+    motion <- objectIsClass event "InputEventMouseMotion"
+    button <- objectIsClass event "InputEventMouseButton"
+    key <- objectIsClass event "InputEventKey"
+    time <- liftIO (readIORef (clock w))
     if motion
-      then inputEventMouseGetPosition ctx event >>= pointerMoved w time
+      then inputEventMouseGetPosition event >>= pointerMoved w time
       else
         if button
           then do
-            position <- inputEventMouseGetPosition ctx event
-            index <- inputEventMouseButtonGetButtonIndex ctx event
-            pressed <- inputEventIsPressed ctx event
+            position <- inputEventMouseGetPosition event
+            index <- inputEventMouseButtonGetButtonIndex event
+            pressed <- inputEventIsPressed event
             pointerButton w time position index pressed
           else when key $ do
-            code <- inputEventKeyGetPhysicalKeycode ctx event
-            pressed <- inputEventIsPressed ctx event
-            echo <- inputEventIsEcho ctx event
+            code <- inputEventKeyGetPhysicalKeycode event
+            pressed <- inputEventIsPressed event
+            echo <- inputEventIsEcho event
             -- The client repeats keys by itself
-            unless echo $ keyPressed w time code pressed
+            unless echo $ liftIO (keyPressed w time code pressed)
     -- What the clients are to hear of this goes out now, not with the next frame
-    displayFlushClients (display w)
+    liftIO (displayFlushClients (display w))
 
 -- | The pointer has moved to the position, in the coordinates of the game.
-pointerMoved :: World -> Word32 -> Vector2 -> IO ()
+pointerMoved :: World -> Word32 -> Vector2 -> GodotM ()
 pointerMoved w time position = do
   found <- windowAt w position
-  previous <- readIORef (hovered w)
-  case found of
+  previous <- liftIO (readIORef (hovered w))
+  liftIO $ case found of
     Just (window, x, y) -> do
       if previous == Just (windowId window)
         then pointerNotifyMotion (seat w) time x y
@@ -659,23 +669,24 @@ pointerMoved w time position = do
       pointerClearFocus (seat w)
       writeIORef (hovered w) Nothing
 
-pointerButton :: World -> Word32 -> Vector2 -> Int64 -> Bool -> IO ()
+pointerButton :: World -> Word32 -> Vector2 -> Int64 -> Bool -> GodotM ()
 pointerButton w time position index pressed = do
   pointerMoved w time position
   found <- windowAt w position
   -- A click gives the window the focus
   when pressed $ forM_ found $ \(window, _, _) -> focusWindow w window
-  hover <- readIORef (hovered w)
+  hover <- liftIO (readIORef (hovered w))
   when (isJust hover) $
-    case index of
-      -- The wheel: up, down, left and right. One step is 15 units.
-      4 -> scroll True (-15) (-1)
-      5 -> scroll True 15 1
-      6 -> scroll False (-15) (-1)
-      7 -> scroll False 15 1
-      _ -> forM_ (evdevButton index) $ \code -> do
-        pointerNotifyButton (seat w) time code pressed
-        pointerNotifyFrame (seat w)
+    liftIO $
+      case index of
+        -- The wheel: up, down, left and right. One step is 15 units.
+        4 -> scroll True (-15) (-1)
+        5 -> scroll True 15 1
+        6 -> scroll False (-15) (-1)
+        7 -> scroll False 15 1
+        _ -> forM_ (evdevButton index) $ \code -> do
+          pointerNotifyButton (seat w) time code pressed
+          pointerNotifyFrame (seat w)
   where
     scroll vertical value steps = when pressed $ do
       pointerNotifyAxis (seat w) time vertical value steps
@@ -699,24 +710,24 @@ windowSize window = do
     Nothing -> readIORef (windowBuffer window) >>= mapM bufferSize
 
 -- | Where the window is, in the coordinates of the game.
-windowPlace :: World -> Window -> IO (Maybe Rect)
-windowPlace w window = do
-  sprite <- readIORef (windowSprite window)
-  size <- windowSize window
+windowPlace :: Window -> GodotM (Maybe Rect)
+windowPlace window = do
+  sprite <- liftIO (readIORef (windowSprite window))
+  size <- liftIO (windowSize window)
   case (sprite, size) of
     (Just shown, Just (width, height)) -> do
-      Vector2 x y <- node2DGetPosition (context w) shown
+      Vector2 x y <- node2DGetPosition shown
       pure (Just (Rect (realToFrac x) (realToFrac y) (fromIntegral width) (fromIntegral height)))
     _ -> pure Nothing
 
 -- | The numbers of the windows which can be seen, given all of them in the order
 -- they are stacked.
-visibleWindows :: World -> [Window] -> IO [Int]
+visibleWindows :: World -> [Window] -> GodotM [Int]
 visibleWindows w ws = do
-  Rect2 (Vector2 x y) (Vector2 width height) <- canvasItemGetViewportRect (context w) (parent w)
+  Rect2 (Vector2 x y) (Vector2 width height) <- canvasItemGetViewportRect (parent w)
   entries <-
     forM ws $ \window ->
-      (,) <$> windowPlace w window <*> surfaceOpaque (windowSurface window)
+      (,) <$> windowPlace window <*> liftIO (surfaceOpaque (windowSurface window))
   let screen = Rect (realToFrac x) (realToFrac y) (realToFrac width) (realToFrac height)
   pure [windowId window | (window, True) <- zip ws (seen screen entries)]
 
@@ -725,36 +736,35 @@ visibleWindows w ws = do
 -- | Makes the sprite ignore the alpha of its texture, or not. A DMA-BUF of a
 -- format without alpha has an unused byte where the alpha would be, and nothing
 -- says what is in it.
-setOpaque :: World -> Window -> Object -> Bool -> IO ()
+setOpaque :: World -> Window -> Object -> Bool -> GodotM ()
 setOpaque w window sprite wanted = do
-  current <- readIORef (windowOpaque window)
+  current <- liftIO (readIORef (windowOpaque window))
   when (current /= wanted) $ do
     material <- if wanted then Just <$> opaqueMaterialOf w else pure Nothing
-    canvasItemSetMaterial (context w) sprite (fromMaybe (borrowedObject nullPtr) material)
-    writeIORef (windowOpaque window) wanted
+    canvasItemSetMaterial sprite (fromMaybe (borrowedObject nullPtr) material)
+    liftIO (writeIORef (windowOpaque window) wanted)
 
-opaqueMaterialOf :: World -> IO Object
+opaqueMaterialOf :: World -> GodotM Object
 opaqueMaterialOf w = do
-  made <- readIORef (opaqueMaterial w)
+  made <- liftIO (readIORef (opaqueMaterial w))
   case made of
     Just material -> pure material
     Nothing -> do
-      let ctx = context w
-      shader <- newShader ctx
-      shaderSetCode ctx shader "shader_type canvas_item;\nvoid fragment() { COLOR = vec4(texture(TEXTURE, UV).rgb, 1.0); }\n"
-      material <- newShaderMaterial ctx
-      shaderMaterialSetShader ctx material shader
-      writeIORef (opaqueMaterial w) (Just material)
+      shader <- newShader
+      shaderSetCode shader "shader_type canvas_item;\nvoid fragment() { COLOR = vec4(texture(TEXTURE, UV).rgb, 1.0); }\n"
+      material <- newShaderMaterial
+      shaderMaterialSetShader material shader
+      liftIO (writeIORef (opaqueMaterial w) (Just material))
       pure material
 
 -- Output ----------------------------------------------------------------------
 
 -- | Tells the clients when the game has been given another size.
-syncOutput :: World -> IO ()
+syncOutput :: World -> GodotM ()
 syncOutput w = forM_ (output w) $ \made -> do
-  Rect2 _ (Vector2 width height) <- canvasItemGetViewportRect (context w) (parent w)
+  Rect2 _ (Vector2 width height) <- canvasItemGetViewportRect (parent w)
   let size = (max 1 (round width), max 1 (round height))
-  known <- readIORef (outputSize w)
-  when (size /= known) $ do
+  known <- liftIO (readIORef (outputSize w))
+  when (size /= known) $ liftIO $ do
     changed <- uncurry (outputResize made) size
     when changed $ writeIORef (outputSize w) size

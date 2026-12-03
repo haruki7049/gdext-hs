@@ -11,9 +11,9 @@ import Godot.Variant (Variant (VariantString))
 import Tetris (tetris)
 
 setup :: Setup
-setup ctx _ = do
-  unregister <- registerClass ctx (tetris ctx)
-  gdPrint ctx (VariantString "[HASKELL] Registered the Tetris class.") []
+setup _ = do
+  unregister <- registerClass tetris
+  gdPrint (VariantString "[HASKELL] Registered the Tetris class.") []
   pure unregister
 
 $(exportExtension "godot_haskell_entry" 'setup)
