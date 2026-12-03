@@ -1,6 +1,6 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 
-module MonadSpec (spec) where
+module MonadSpec (spec, noEngine) where
 
 import Control.Exception (IOException)
 import Data.IORef (modifyIORef', newIORef, readIORef)

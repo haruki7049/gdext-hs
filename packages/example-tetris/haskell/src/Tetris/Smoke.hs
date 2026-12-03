@@ -8,29 +8,31 @@ module Tetris.Smoke
   )
 where
 
+import Godot.Enums.J (JoyAxis (..), JoyButton (..))
+import Godot.Enums.K (Key (..))
 import Tetris.Input (Raw (..))
 
 -- | The events, with the frame to send them in.
 script :: [(Int, Raw)]
 script =
   concat
-    [ key 5 4194319, -- Left
-      key 20 4194321, -- Right
-      [(40, RawAxis 0 (-0.9)), (45, RawAxis 0 0)], -- the stick left, then rest
-      [(50, RawAxis 1 0.9), (55, RawAxis 1 0)], -- the stick down: soft drop
-      button 60 0, -- rotate clockwise
-      button 65 1, -- rotate counterclockwise
-      key 70 67, -- hold
-      button 75 13, -- the pad left
-      button 80 14, -- the pad right
-      key 85 4194305, -- Escape: pause
-      key 90 4194305, -- Escape: resume
+    [ key 5 KeyLeft,
+      key 20 KeyRight,
+      [(40, RawAxis JoyAxisLeftX (-0.9)), (45, RawAxis JoyAxisLeftX 0)], -- the stick left, then rest
+      [(50, RawAxis JoyAxisLeftY 0.9), (55, RawAxis JoyAxisLeftY 0)], -- the stick down: soft drop
+      button 60 JoyButtonA, -- rotate clockwise
+      button 65 JoyButtonB, -- rotate counterclockwise
+      key 70 KeyC, -- hold
+      button 75 JoyButtonDpadLeft, -- the pad left
+      button 80 JoyButtonDpadRight, -- the pad right
+      key 85 KeyEscape, -- Escape: pause
+      key 90 KeyEscape, -- Escape: resume
 
       -- Drops the pieces one after another until the stack reaches the top
-      concat [button frame 11 | frame <- [100, 104 .. 100 + 4 * 24]],
+      concat [button frame JoyButtonDpadUp | frame <- [100, 104 .. 100 + 4 * 24]],
       -- Starts a new game with the pad, and drops one more piece
-      button 220 6,
-      button 230 11
+      button 220 JoyButtonStart,
+      button 230 JoyButtonDpadUp
     ]
   where
     key frame code = [(frame, RawKey code True False), (frame + 2, RawKey code False False)]

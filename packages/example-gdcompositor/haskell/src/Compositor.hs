@@ -25,14 +25,13 @@ import Compositor.Visibility (Rect (..), seen)
 import Compositor.Vulkan (initVulkan, probeDmabuf, renderNode)
 import Control.Monad (forM, forM_, join, unless, when)
 import Data.Either (isRight)
-import Data.Int (Int64)
 import Data.List (find, partition)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Word (Word32, Word8)
 import Foreign.Ptr (Ptr, castPtr, intPtrToPtr, nullPtr)
 import Foreign.Storable (peek, peekElemOff)
 import GHC.Clock (getMonotonicTimeNSec)
-import Godot.Class (ClassSpec (..), Virtual (Virtual), peekDouble)
+import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, Virtual (Virtual), getState, peekDouble, updateState)
 import Godot.Classes.C (canvasItemGetViewportRect, canvasItemSetMaterial, canvasItemSetZIndex)
 import Godot.Classes.I
   ( inputEventIsEcho,
@@ -66,10 +65,14 @@ import Godot.Classes.S
   )
 import Godot.Classes.T (newTexture2DRD, texture2DRDSetTextureRdRid)
 import Godot.Core (GodotM, MonadIO (..), Object (..), RID (..), Rect2 (..), Vector2 (..), borrowedObject)
+import Godot.Enums.K (Key)
+import Godot.Enums.M (MouseButton)
+import Godot.Enums.N (NodeInternalMode (..))
+import Godot.Enums.R (RenderingDeviceDriverResource (..))
 import Godot.Utility (gdPrint)
 import Godot.Variant (Variant (VariantString))
 import System.Environment (lookupEnv)
-import UnliftIO.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
+import UnliftIO.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import Wlroots.Buffer
 import Wlroots.Compositor
 import Wlroots.Output
@@ -160,13 +163,14 @@ data World = World
     state :: IORef State
   }
 
-data Node = Node
-  { self :: Object,
-    world :: IORef (Maybe World)
-  }
+-- | The state of one @GdCompositor@ node: its compositor, until the node leaves
+-- the tree.
+data Phase
+  = Running World
+  | Stopped
 
-getState :: (MonadIO m) => World -> m State
-getState = readIORef . state
+readState :: (MonadIO m) => World -> m State
+readState = readIORef . state
 
 modifyState :: (MonadIO m) => World -> (State -> State) -> m ()
 modifyState w = modifyIORef' (state w)
@@ -176,7 +180,7 @@ findWindow identifier = find ((== identifier) . windowId)
 
 -- | Runs the action with the window as it is now, if it still exists.
 withWindow :: (MonadIO m) => World -> WindowId -> (Window -> m ()) -> m ()
-withWindow w identifier action = getState w >>= mapM_ action . findWindow identifier . windows
+withWindow w identifier action = readState w >>= mapM_ action . findWindow identifier . windows
 
 modifyWindow :: (MonadIO m) => World -> WindowId -> (Window -> Window) -> m ()
 modifyWindow w identifier f = modifyState w $ \s ->
@@ -195,19 +199,18 @@ takeFromWindow w identifier f = atomicModifyIORef' (state w) $ \s ->
 -- Class -----------------------------------------------------------------------
 
 -- | The class registered as @GdCompositor@, derived from @Node2D@.
-gdCompositor :: ClassSpec Node
+gdCompositor :: ClassSpec Phase
 gdCompositor =
   ClassSpec
     { className = "GdCompositor",
       parentName = "Node2D",
-      newInstance = \object -> Node object <$> newIORef Nothing,
+      lifecycle = AtReady (fmap Running . start),
       virtuals =
-        [ Virtual "_ready" $ \node _ -> ready node,
-          Virtual "_process" $ \node arguments -> do
+        [ Virtual "_process" $ \ref arguments -> do
             delta <- peekDouble arguments
-            process node delta,
-          Virtual "_input" $ \node arguments -> input node arguments,
-          Virtual "_exit_tree" $ \node _ -> stop node
+            running ref (process delta),
+          Virtual "_input" $ \ref arguments -> running ref (input arguments),
+          Virtual "_exit_tree" $ \ref _ -> updateState ref (Stopped,) >>= whileRunning stop
         ]
     }
 
@@ -216,8 +219,14 @@ say text = gdPrint (VariantString text) []
 
 -- Life cycle ------------------------------------------------------------------
 
-ready :: Node -> GodotM ()
-ready node = start (self node) >>= writeIORef (world node) . Just
+-- | Runs the action while the compositor runs.
+running :: Ref Phase -> (World -> GodotM ()) -> GodotM ()
+running ref action = getState ref >>= whileRunning action
+
+whileRunning :: (World -> GodotM ()) -> Phase -> GodotM ()
+whileRunning action current = case current of
+  Running w -> action w
+  Stopped -> pure ()
 
 -- | The device of the GPU which Godot renders with. The images of the windows are
 -- made on it, so the renderer has to be one which uses it (Forward+ or Mobile).
@@ -231,10 +240,9 @@ presenterOf = do
           fail "The compositor needs a Vulkan renderer (Forward+ or Mobile): Godot has no RenderingDevice"
     _ -> pure ()
   let handle index = intPtrToPtr . fromIntegral <$> renderingDeviceGetDriverResource device index (RID 0) 0
-  -- DRIVER_RESOURCE_VULKAN_DEVICE, _PHYSICAL_DEVICE and _INSTANCE
-  vkDevice <- handle 0
-  vkPhysical <- handle 1
-  vkInstance <- handle 2
+  vkDevice <- handle RenderingDeviceDriverResourceVulkanDevice
+  vkPhysical <- handle RenderingDeviceDriverResourceVulkanPhysicalDevice
+  vkInstance <- handle RenderingDeviceDriverResourceVulkanInstance
   failure <- initVulkan vkInstance vkPhysical vkDevice
   forM_ failure $ \code ->
     fail ("Vulkan could not be set up (code " ++ show code ++ ")")
@@ -295,44 +303,40 @@ start object = do
 
 -- | Stops listening before anything is destroyed, so that nothing calls back into
 -- the scene while it is being freed.
-stop :: Node -> GodotM ()
-stop node = do
-  current <- atomicModifyIORef' (world node) (Nothing,)
-  forM_ current $ \w -> do
-    s <- getState w
-    mapM_ unlisten (shellListener s)
-    forM_ (windows s) $ \window -> do
-      mapM_ unlisten (windowListeners window)
-      dropView w (windowId window)
-    -- The images and the locks on the buffers go once the GPU is done with them,
-    -- while the buffers still have their clients
-    drainGraveyard (presenter w)
-    keyboardDestroy (keyboard w)
-    backendDestroy (backend w)
-    displayDestroyClients (display w)
-    displayDestroy (display w)
+stop :: World -> GodotM ()
+stop w = do
+  s <- readState w
+  mapM_ unlisten (shellListener s)
+  forM_ (windows s) $ \window -> do
+    mapM_ unlisten (windowListeners window)
+    dropView w (windowId window)
+  -- The images and the locks on the buffers go once the GPU is done with them,
+  -- while the buffers still have their clients
+  drainGraveyard (presenter w)
+  keyboardDestroy (keyboard w)
+  backendDestroy (backend w)
+  displayDestroyClients (display w)
+  displayDestroy (display w)
 
-process :: Node -> Double -> GodotM ()
-process node delta = do
-  current <- readIORef (world node)
-  forM_ current $ \w -> do
-    modifyState w (\s -> s {clock = clock s + round (delta * 1000)})
-    syncOutput w
-    _ <- eventLoopDispatch (loop w) 0
-    ws <- windows <$> getState w
-    visible <- visibleWindows w ws
-    forM_ visible $ \identifier -> withWindow w identifier $ \window -> do
-      mapped <- surfaceMapped (windowSurface window)
-      -- A window which cannot be seen gets neither its pixels nor a frame, so its
-      -- client stops drawing until it can be seen again
-      when mapped $ do
-        upload w identifier
-        -- Lets the client draw its next frame
-        surfaceSendFrameDone (windowSurface window)
-    -- Frees what is due first, so that the clients hear of the buffers which are
-    -- released now in the same flush
-    advanceFrame (presenter w)
-    displayFlushClients (display w)
+process :: Double -> World -> GodotM ()
+process delta w = do
+  modifyState w (\s -> s {clock = clock s + round (delta * 1000)})
+  syncOutput w
+  _ <- eventLoopDispatch (loop w) 0
+  ws <- windows <$> readState w
+  visible <- visibleWindows w ws
+  forM_ visible $ \identifier -> withWindow w identifier $ \window -> do
+    mapped <- surfaceMapped (windowSurface window)
+    -- A window which cannot be seen gets neither its pixels nor a frame, so its
+    -- client stops drawing until it can be seen again
+    when mapped $ do
+      upload w identifier
+      -- Lets the client draw its next frame
+      surfaceSendFrameDone (windowSurface window)
+  -- Frees what is due first, so that the clients hear of the buffers which are
+  -- released now in the same flush
+  advanceFrame (presenter w)
+  displayFlushClients (display w)
 
 -- Windows ---------------------------------------------------------------------
 
@@ -373,10 +377,10 @@ onMap :: World -> WindowId -> GodotM ()
 onMap w identifier = do
   sprite <- newSprite2D
   sprite2DSetCentered sprite False
-  shown <- length . filter (isJust . windowSprite) . windows <$> getState w
+  shown <- length . filter (isJust . windowSprite) . windows <$> readState w
   let offset = placement shown
   node2DSetPosition sprite (Vector2 offset offset)
-  nodeAddChild (parent w) sprite False 0
+  nodeAddChild (parent w) sprite False NodeInternalModeDisabled
   modifyWindow w identifier (\x -> x {windowSprite = Just sprite, windowDirty = True})
   focusWindow w identifier
 
@@ -386,7 +390,7 @@ onUnmap w identifier = do
   sprite <- takeFromWindow w identifier (\x -> (x {windowSprite = Nothing}, windowSprite x))
   mapM_ (mapM_ nodeQueueFree) sprite
   dropView w identifier
-  s <- getState w
+  s <- readState w
   when (hovered s == Just identifier) $ do
     modifyState w (\x -> x {hovered = Nothing})
     pointerClearFocus (seat w)
@@ -394,7 +398,7 @@ onUnmap w identifier = do
     modifyState w (\x -> x {focused = Nothing})
     keyboardClearFocus (seat w)
     -- The window below gets the focus
-    below <- topmost (\x -> windowId x /= identifier && isJust (windowSprite x)) . windows <$> getState w
+    below <- topmost (\x -> windowId x /= identifier && isJust (windowSprite x)) . windows <$> readState w
     mapM_ (focusWindow w . windowId) below
 
 onDestroy :: World -> WindowId -> GodotM ()
@@ -406,7 +410,7 @@ onDestroy w identifier = do
 -- | Gives the focus to the window and brings it to the front.
 focusWindow :: World -> WindowId -> GodotM ()
 focusWindow w identifier = do
-  s <- getState w
+  s <- readState w
   unless (focused s == Just identifier) $
     forM_ (findWindow identifier (windows s)) $ \window -> do
       forM_ (focused s >>= (`findWindow` windows s)) $ \old ->
@@ -415,7 +419,7 @@ focusWindow w identifier = do
       keyboardEnter (keyboard w) (windowSurface window)
       modifyState w (\x -> x {focused = Just identifier})
   modifyState w (\x -> x {windows = raise ((== identifier) . windowId) (windows x)})
-  ordered <- windows <$> getState w
+  ordered <- windows <$> readState w
   forM_ (zip [0 ..] ordered) $ \(level, other) ->
     mapM_ (`canvasItemSetZIndex` level) (windowSprite other)
 
@@ -469,7 +473,7 @@ upload w identifier = withWindow w identifier $ \window ->
 -- | What the window shows now, if anything.
 viewOf :: (MonadIO m) => World -> WindowId -> m (Maybe View)
 viewOf w identifier = do
-  s <- getState w
+  s <- readState w
   pure (findWindow identifier (windows s) >>= windowView)
 
 -- | The texture of the view, or a new one for the sprite, made when it first
@@ -521,7 +525,7 @@ presentShared w identifier sprite current copy = do
 -- when the client has not finished drawing, so that the frame has to wait.
 presentDmabuf :: World -> WindowId -> Object -> Ptr Buffer -> Dmabuf -> GodotM Bool
 presentDmabuf w identifier sprite current attributes = do
-  working <- importWorks <$> getState w
+  working <- importWorks <$> readState w
   -- A client which draws with a GPU commits before the GPU is done. Showing the
   -- buffer then would show a frame which is half drawn.
   finished <- dmabufReady attributes
@@ -546,7 +550,7 @@ presentDmabuf w identifier sprite current attributes = do
           modifyWindow w identifier (\x -> x {windowCooldown = cooldownAfter (fromIntegral (end - began) / 1000000)})
           pure True
     importAndShow = do
-      known <- maybe [] windowImports . findWindow identifier . windows <$> getState w
+      known <- maybe [] windowImports . findWindow identifier . windows <$> readState w
       imported <- case [imported | (buffer, imported, _) <- known, buffer == current] of
         found : _ -> pure (Just found)
         [] -> importBuffer (presenter w) attributes >>= either refused kept
@@ -595,7 +599,7 @@ forgetImport w identifier buffer = do
 -- | The window under the position, the front one first, and the position in the
 -- window.
 windowAt :: World -> Vector2 -> GodotM (Maybe (Window, Double, Double))
-windowAt w (Vector2 x y) = getState w >>= go . reverse . windows
+windowAt w (Vector2 x y) = readState w >>= go . reverse . windows
   where
     go [] = pure Nothing
     go (window : rest) = case (windowSprite window, windowView window) of
@@ -606,40 +610,38 @@ windowAt w (Vector2 x y) = getState w >>= go . reverse . windows
           Nothing -> go rest
       _ -> go rest
 
-input :: Node -> Ptr (Ptr ()) -> GodotM ()
-input node arguments = do
-  current <- readIORef (world node)
-  forM_ current $ \w -> do
-    -- The argument points to the pointer to the event
-    first <- liftIO (peekElemOff arguments 0)
-    event <- borrowedObject <$> liftIO (peek (castPtr first :: Ptr (Ptr ())))
-    motion <- objectIsClass event "InputEventMouseMotion"
-    button <- objectIsClass event "InputEventMouseButton"
-    key <- objectIsClass event "InputEventKey"
-    time <- clock <$> getState w
-    if motion
-      then inputEventMouseGetPosition event >>= pointerMoved w time
-      else
-        if button
-          then do
-            position <- inputEventMouseGetPosition event
-            index <- inputEventMouseButtonGetButtonIndex event
-            pressed <- inputEventIsPressed event
-            pointerButton w time position index pressed
-          else when key $ do
-            code <- inputEventKeyGetPhysicalKeycode event
-            pressed <- inputEventIsPressed event
-            echo <- inputEventIsEcho event
-            -- The client repeats keys by itself
-            unless echo $ keyPressed w time code pressed
-    -- What the clients are to hear of this goes out now, not with the next frame
-    displayFlushClients (display w)
+input :: Ptr (Ptr ()) -> World -> GodotM ()
+input arguments w = do
+  -- The argument points to the pointer to the event
+  first <- liftIO (peekElemOff arguments 0)
+  event <- borrowedObject <$> liftIO (peek (castPtr first :: Ptr (Ptr ())))
+  motion <- objectIsClass event "InputEventMouseMotion"
+  button <- objectIsClass event "InputEventMouseButton"
+  key <- objectIsClass event "InputEventKey"
+  time <- clock <$> readState w
+  if motion
+    then inputEventMouseGetPosition event >>= pointerMoved w time
+    else
+      if button
+        then do
+          position <- inputEventMouseGetPosition event
+          index <- inputEventMouseButtonGetButtonIndex event
+          pressed <- inputEventIsPressed event
+          pointerButton w time position index pressed
+        else when key $ do
+          code <- inputEventKeyGetPhysicalKeycode event
+          pressed <- inputEventIsPressed event
+          echo <- inputEventIsEcho event
+          -- The client repeats keys by itself
+          unless echo $ keyPressed w time code pressed
+  -- What the clients are to hear of this goes out now, not with the next frame
+  displayFlushClients (display w)
 
 -- | The pointer has moved to the position, in the coordinates of the game.
 pointerMoved :: World -> Word32 -> Vector2 -> GodotM ()
 pointerMoved w time position = do
   found <- windowAt w position
-  before <- hovered <$> getState w
+  before <- hovered <$> readState w
   let now = fmap (\(window, _, _) -> windowId window) found
   modifyState w (\s -> s {hovered = now})
   case (pointerStep before now, found) of
@@ -652,13 +654,13 @@ pointerMoved w time position = do
     (Left', _) -> pointerClearFocus (seat w)
     _ -> pure ()
 
-pointerButton :: World -> Word32 -> Vector2 -> Int64 -> Bool -> GodotM ()
+pointerButton :: World -> Word32 -> Vector2 -> MouseButton -> Bool -> GodotM ()
 pointerButton w time position index pressed = do
   pointerMoved w time position
   found <- windowAt w position
   -- A click gives the window the focus
   when pressed $ forM_ found $ \(window, _, _) -> focusWindow w (windowId window)
-  over <- hovered <$> getState w
+  over <- hovered <$> readState w
   when (isJust over) $
     case wheel index of
       Just (Scroll vertical value steps) -> when pressed $ do
@@ -668,9 +670,9 @@ pointerButton w time position index pressed = do
         pointerNotifyButton (seat w) time code pressed
         pointerNotifyFrame (seat w)
 
-keyPressed :: World -> Word32 -> Int64 -> Bool -> GodotM ()
+keyPressed :: World -> Word32 -> Key -> Bool -> GodotM ()
 keyPressed w time code pressed = do
-  focus <- focused <$> getState w
+  focus <- focused <$> readState w
   when (isJust focus) $
     forM_ (evdevKey code) $
       \linuxCode -> keyboardKey (keyboard w) time linuxCode pressed
@@ -718,7 +720,7 @@ setOpaque w identifier sprite wanted = do
 
 opaqueMaterialOf :: World -> GodotM Object
 opaqueMaterialOf w = do
-  made <- opaqueMaterial <$> getState w
+  made <- opaqueMaterial <$> readState w
   case made of
     Just material -> pure material
     Nothing -> do
@@ -741,7 +743,7 @@ viewportSize object = do
 syncOutput :: World -> GodotM ()
 syncOutput w = forM_ (output w) $ \made -> do
   size <- viewportSize (parent w)
-  known <- outputSize <$> getState w
+  known <- outputSize <$> readState w
   when (size /= known) $ do
     changed <- uncurry (outputResize made) size
     when changed $ modifyState w (\s -> s {outputSize = size})

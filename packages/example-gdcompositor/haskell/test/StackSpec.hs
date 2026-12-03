@@ -1,6 +1,7 @@
 module StackSpec (spec) where
 
 import Compositor.Stack
+import Godot.Enums.M (MouseButton (..))
 import Test.Hspec
 
 spec :: Spec
@@ -24,8 +25,8 @@ spec = do
       `shouldBe` [Entered, Moved, Entered, Left', Stayed]
 
   it "knows the buttons of the wheel" $ do
-    wheel 4 `shouldBe` Just (Scroll True (-15) (-1))
-    wheel 1 `shouldBe` Nothing
+    wheel MouseButtonWheelUp `shouldBe` Just (Scroll True (-15) (-1))
+    wheel MouseButtonLeft `shouldBe` Nothing
 
   it "waits after a slow copy only" $
     map cooldownAfter [1, 4, 9, 40] `shouldBe` [0, 0, 2, 9]

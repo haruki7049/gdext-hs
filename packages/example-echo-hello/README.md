@@ -67,12 +67,13 @@ local Godot executable, under `dist-newstyle`.
 | `Godot.Classes.A` to `Z` | Methods, constructors and singletons of classes | `node2DSetPosition` |
 | `Godot.Builtin.A` to `Z` | Functions of the built-in types | `vector2Length` |
 | `Godot.Utility` | Utility functions | `gdRandfRange` |
+| `Godot.Enums.A` to `Z` | Enumerations and the flags of bit fields | `HorizontalAlignmentCenter` |
 | `Godot.Variant` | The `Variant` type | `VariantString` |
 | `Godot.Types` | `Object`, `Vector2`, `Color` and the other types | `Rect2` |
 
 The letter of a module is the first one of the class or type name. A method
 takes the object first. Names are made of the class or type name and the name in
-Godot; utility functions start with `gd`. Enums are integers.
+Godot; utility functions start with `gd`.
 
 Every function which calls into the engine is an action of `GodotM`, from
 `Godot.Core`. It is an `IO` action which knows the context of the extension, so no
@@ -80,11 +81,12 @@ call takes it. The setup of an extension and the virtual methods of its classes
 are written in this monad:
 
 ```haskell
-ready :: Node -> GodotM ()
+ready :: Object -> GodotM State
 ready node = do
   label <- newLabel
-  labelSetText label "Hello"
-  nodeAddChild (self node) label False 0
+  labelSetHorizontalAlignment label HorizontalAlignmentCenter
+  nodeAddChild node label False NodeInternalModeDisabled
+  pure (State label)
 ```
 
 - `liftIO` runs other `IO` actions. Functions which work in any `MonadIO`, such
@@ -94,6 +96,18 @@ ready node = do
   exception handlers, the means to call into the engine, and libraries written
   for `MonadUnliftIO` take actions of `GodotM` as callbacks. They have to run on
   the thread of the engine.
+
+- An enumeration of the engine is a data type whose constructors are named after
+  the type and the value. The constructor for the numbers which the bindings do
+  not know is not exported, so a `case` needs a wildcard. `toRaw` and `fromRaw`
+  of `Godot.Enumeration` convert from and to numbers, such as those in a
+  `Variant`. Values are ordered by their numbers, so they can be keys of a
+  `Map`. The flags of a bit field are combined with `flags`.
+
+- The library keeps the state of a class. With `AtReady` it is made in `_ready`,
+  and the virtual methods get a `Ref` to it, which `getState`, `modifyState` and
+  `updateState` read and change. Methods which come before `_ready` are
+  `BeforeReady`, and get the object instead.
 
 - `RefCounted` objects and values such as arrays are released automatically.
 

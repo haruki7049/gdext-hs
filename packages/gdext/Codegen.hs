@@ -12,6 +12,10 @@ module Codegen
     Operator (..),
     Field (..),
     Constant (..),
+    Enumeration (..),
+    renderEnums,
+    enumTypeName,
+    enumConstructors,
     emptyBuiltin,
     Member (..),
     generate,
@@ -38,9 +42,10 @@ import Data.Aeson
     (.:),
     (.:?),
   )
+import qualified Data.Aeson as Aeson
 import Data.Aeson.Types (Parser)
 import Data.Char (isUpper, toLower, toUpper)
-import Data.List (group, intercalate, isPrefixOf, sort, sortOn)
+import Data.List (group, intercalate, isInfixOf, isPrefixOf, sort, sortOn, stripPrefix)
 import Data.List.NonEmpty (NonEmpty (..), toList)
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.FilePath (takeDirectory, (</>))
@@ -61,7 +66,19 @@ data Api = Api
     apiClasses :: [Class],
     apiUtilities :: [Method],
     -- | The names of the singletons and of their classes
-    apiSingletons :: [(String, String)]
+    apiSingletons :: [(String, String)],
+    -- | The enumerations and bit fields, global ones and those of classes and
+    -- built-in types
+    apiEnums :: [Enumeration]
+  }
+
+-- | An enumeration or a bit field of the engine.
+data Enumeration = Enumeration
+  { -- | The name as the types of arguments spell it, such as @Node.InternalMode@
+    enumName :: String,
+    enumIsBitfield :: Bool,
+    -- | The names and the numbers of the values
+    enumValues :: [(String, Integer)]
   }
 
 data Member = Member
@@ -122,6 +139,22 @@ data Constant = Constant
   { constantName :: String,
     constantType :: String
   }
+
+instance FromJSON Enumeration where
+  parseJSON = withObject "enum" $ \o ->
+    Enumeration
+      <$> o .: "name"
+      <*> o .:? "is_bitfield" .!= False
+      <*> (o .: "values" >>= mapM (\v -> (,) <$> v .: "name" <*> v .: "value"))
+
+-- | The enumerations of a class or built-in type, named with it.
+newtype Owner = Owner [Enumeration]
+
+instance FromJSON Owner where
+  parseJSON = withObject "class" $ \o -> do
+    owner <- o .: "name"
+    own <- o .:? "enums" .!= []
+    pure (Owner [e {enumName = owner ++ "." ++ enumName e} | e <- own])
 
 buildConfiguration :: String
 buildConfiguration = "float_64"
@@ -234,6 +267,12 @@ instance FromJSON Api where
       <*> o .: "classes"
       <*> (map (\(Utility function) -> function) <$> o .: "utility_functions")
       <*> (mapM (pair "type") =<< o .: "singletons")
+      <*> ( do
+              global <- o .: "global_enums" >>= mapM (parseJSON . Aeson.Object)
+              builtins <- o .: "builtin_classes"
+              classes <- o .: "classes"
+              pure (global ++ concat [own | Owner own <- builtins ++ classes])
+          )
     where
       namedEntry :: String -> [Object] -> Parser Object
       namedEntry wanted entries = do
@@ -261,6 +300,7 @@ generatedModules =
         letter <- letters
       ]
     ++ ["Godot" </> "Utility.hs"]
+    ++ ["Godot" </> "Enums" </> [letter] ++ ".hs" | letter <- letters]
 
 -- | The modules of the functions of built-in types and classes are named after
 -- the first letters of the names of those.
@@ -640,6 +680,10 @@ data Kind
   | AnyValue
   | EngineObject Ownership
   | RawPointer
+  | -- | An enumeration, with its qualified Haskell name
+    Enumerated String
+  | -- | A combination of the flags of a bit field with the qualified name
+    Flagged String
   | -- | An opaque type, with its Haskell name
     Owned String
 
@@ -655,7 +699,8 @@ kindOf api name
   | name == "Variant" = Right AnyValue
   | name == "Object" = Right (EngineObject Unknown)
   | '*' `elem` name = Right RawPointer
-  | any (`isPrefixOf` name) ["enum::", "bitfield::"] = Right (ByValue "Int64")
+  | Just enum <- stripPrefix "enum::" name = Enumerated <$> enumReference api enum
+  | Just field <- stripPrefix "bitfield::" name = Flagged <$> enumReference api field
   | "typedarray::" `isPrefixOf` name = Right (Owned "GArray")
   | "typeddictionary::" `isPrefixOf` name = Right (Owned "Dictionary")
   | cls : _ <- [c | c <- apiClasses api, className c == name] =
@@ -675,6 +720,8 @@ haskellType (Text _) = "String"
 haskellType AnyValue = "Variant"
 haskellType (EngineObject _) = "Object"
 haskellType RawPointer = "Ptr ()"
+haskellType (Enumerated name) = name
+haskellType (Flagged name) = "(E.Flags " ++ name ++ ")"
 haskellType (Owned name) = name
 
 -- | The expression which passes the variable as an argument.
@@ -688,6 +735,8 @@ argumentOf kind variable =
     AnyValue -> "V.argVariant ctx " ++ variable
     EngineObject _ -> "C.argObject " ++ variable
     RawPointer -> "C.argStorable " ++ variable
+    Enumerated _ -> "C.argStorable (E.toRaw " ++ variable ++ ")"
+    Flagged _ -> "C.argStorable (E.flagsToRaw " ++ variable ++ ")"
     Owned _ -> "C.argOpaque " ++ variable
 
 -- | Whether the engine builds the result or assigns it to an existing value.
@@ -708,6 +757,8 @@ resultOf destination kind call = reader ++ " (" ++ call ++ ")"
       Just (EngineObject Counted) -> "S.resultOwned ctx"
       Just (EngineObject Uncounted) -> "S.resultBorrowed"
       Just RawPointer -> "S.resultStorable"
+      Just (Enumerated _) -> "E.fromRaw <$> S.resultStorable"
+      Just (Flagged _) -> "E.flagsFromRaw <$> S.resultStorable"
       Just (Owned _) -> case destination of
         Assigned -> "S.resultOpaque ctx"
         Constructed -> "S.constructedOpaque ctx"
@@ -771,6 +822,9 @@ variadicArguments types variables = "(map (V.argVariant ctx) " ++ variants ++ ")
   where
     fixed = zipWith toVariant types variables
     toVariant "Variant" variable = variable
+    toVariant t variable
+      | "enum::" `isPrefixOf` t = "V.VariantInt (E.toRaw " ++ variable ++ ")"
+      | "bitfield::" `isPrefixOf` t = "V.VariantInt (E.flagsToRaw " ++ variable ++ ")"
     toVariant t variable = "V.Variant" ++ capitalize t ++ " " ++ variable
     variants
       | null fixed = "rest"
@@ -857,9 +911,9 @@ builtinFunctions api builtin
         )
 
     operatorFunction o = do
-      (enumName, haskellName) <-
+      (operatorEnum, haskellName) <-
         lookupOr "name of the operator" (operatorName o) operatorSymbols
-      number <- lookupOr "number of the operator" enumName (apiOperators api)
+      number <- lookupOr "number of the operator" operatorEnum (apiOperators api)
       leftType <- variantType api name
       result <- kindOf api (operatorReturn o)
       (left, leftExpression) <-
@@ -1124,6 +1178,126 @@ byLetter api parent what grouped =
   where
     startsWith letter = (== [letter]) . map toUpper . take 1
 
+-- Godot.Enums -----------------------------------------------------------------
+
+-- | The name of the type of an enumeration: @Node.InternalMode@ becomes
+-- @NodeInternalMode@.
+enumTypeName :: String -> String
+enumTypeName name = case break (== '.') name of
+  (part, []) -> capitalize part
+  (part, _ : rest) -> capitalize part ++ enumTypeName rest
+
+-- | The qualified name of the type of the enumeration with the name.
+enumReference :: Api -> String -> Either String String
+enumReference api name
+  | any ((== name) . enumName) (apiEnums api) =
+      let new = enumTypeName name
+       in Right ("Godot.Enums." ++ map toUpper (take 1 new) ++ "." ++ new)
+  | otherwise = Left ("Unknown enum " ++ name)
+
+-- | The names of the values in Haskell, in their order: the name of the type,
+-- followed by the name of the value without the words which every value of the
+-- enumeration begins with. @FREEZE_MODE_KINEMATIC@ of @RigidBody3D.FreezeMode@
+-- becomes @RigidBody3DFreezeModeKinematic@.
+enumConstructors :: Enumeration -> [(String, Integer)]
+enumConstructors e = [(prefix ++ concatMap word (drop shared parts), number) | (parts, number) <- split]
+  where
+    prefix = enumTypeName (enumName e)
+    split = [(wordsOf name, number) | (name, number) <- enumValues e]
+    -- Every value keeps at least its last word.
+    shared = case map fst split of
+      [] -> 0
+      all'@(first : _) ->
+        length (takeWhile common (zip [0 ..] (take (minimum (map length all') - 1) first)))
+        where
+          common (i, w) = all (\other -> other !! i == w) all'
+    wordsOf name = case break (== '_') name of
+      (part, []) -> [part]
+      (part, _ : rest) -> part : wordsOf rest
+    word = capitalize . map toLower
+
+-- | The constructor for the values which are not in the table.
+unrecognized :: Enumeration -> String
+unrecognized e = enumTypeName (enumName e) ++ "Unrecognized"
+
+-- | The type of an enumeration with its instance. Several names of one number
+-- make one constructor and pattern synonyms.
+renderEnum :: Enumeration -> [String]
+renderEnum e =
+  [ "data " ++ name,
+    "  = " ++ intercalate "\n  | " (map fst constructors ++ [unrecognized e ++ " !Int64"]),
+    "  deriving (Eq, Show)",
+    "",
+    "-- | By number",
+    "instance Ord " ++ name ++ " where",
+    "  compare = comparing E.toRaw",
+    "",
+    "instance E.EngineEnum " ++ name ++ " where",
+    "  toRaw value = case value of"
+  ]
+    ++ ["    " ++ constructor ++ " -> " ++ show number | (constructor, number) <- constructors]
+    ++ [ "    " ++ unrecognized e ++ " number -> number",
+         "  fromRaw number = case number of"
+       ]
+    ++ ["    " ++ show number ++ " -> " ++ constructor | (constructor, number) <- constructors]
+    ++ [ "    _ -> " ++ unrecognized e ++ " number",
+         ""
+       ]
+    ++ concat
+      [ ["pattern " ++ alias ++ " :: " ++ name, "pattern " ++ alias ++ " = " ++ constructor, ""]
+      | (alias, constructor) <- aliases
+      ]
+  where
+    name = enumTypeName (enumName e)
+    (constructors, aliases) = foldl place ([], []) (enumConstructors e)
+    place (made, other) (constructor, number) =
+      case [c | (c, n) <- made, n == number] of
+        original : _ -> (made, other ++ [(constructor, original)])
+        [] -> (made ++ [(constructor, number)], other)
+
+-- | The export of a type with its constructors and pattern synonyms, without
+-- the constructor of the values which are not in the table.
+exportOf :: Enumeration -> String
+exportOf e =
+  enumTypeName (enumName e) ++ " (" ++ intercalate ", " (map fst (enumConstructors e)) ++ ")"
+
+-- | Renders the modules of the enumerations, one for each of 'letters'.
+renderEnums :: Api -> Either String [String]
+renderEnums api = do
+  unique "Enumerations with the same name" (map (enumTypeName . enumName) (apiEnums api))
+  unique
+    "Values of enumerations with the same name"
+    (concat [unrecognized e : map fst (enumConstructors e) | e <- apiEnums api])
+  pure (map enumModule letters)
+  where
+    unique what names = case [n | n : _ : _ <- group (sort names)] of
+      [] -> Right ()
+      duplicates -> Left (what ++ ": " ++ unwords duplicates)
+    enumModule letter =
+      let own = [e | e <- apiEnums api, take 1 (map toUpper (enumTypeName (enumName e))) == [letter]]
+          name = "Godot.Enums." ++ [letter]
+       in unlines $
+            [ "{-# LANGUAGE PatternSynonyms #-}",
+              "",
+              "-- | Enumerations of the engine whose names start with " ++ [letter] ++ ".",
+              "-- Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
+              "-- Do not edit."
+            ]
+              ++ if null own
+                then ["module " ++ name ++ " () where"]
+                else
+                  [ "module " ++ name,
+                    "  ( " ++ intercalate ",\n    " (map exportOf own),
+                    "  )",
+                    "where",
+                    "",
+                    "import Data.Int (Int64)",
+                    "import Data.Ord (comparing)",
+                    "import qualified Godot.Enumeration as E",
+                    ""
+                  ]
+                    ++ concatMap renderEnum own
+
 -- | Renders every module of 'generatedModules', in their order.
 renderBindings :: Api -> Either String [String]
 renderBindings api = do
@@ -1132,6 +1306,7 @@ renderBindings api = do
   builtins <- renderBuiltins api
   classes <- renderClasses api
   utility <- renderUtility api
+  enums <- renderEnums api
   -- The names have to be distinct across the modules too, as users combine them.
   allFunctions <-
     concat
@@ -1141,7 +1316,7 @@ renderBindings api = do
           utilityFunctions api
         ]
   distinct allFunctions
-  pure ([types, variant] ++ builtins ++ classes ++ [utility])
+  pure ([types, variant] ++ builtins ++ classes ++ [utility] ++ enums)
 
 renderModule :: Api -> String -> String -> [Function] -> String
 renderModule api name description functions =
@@ -1169,10 +1344,16 @@ renderModule api name description functions =
             "import Godot.Types (" ++ intercalate ", " types ++ ")",
             "import Godot.Variant (Variant)",
             "import qualified Godot.Variant as V",
-            ""
+            "import qualified Godot.Enumeration as E"
           ]
+            ++ [ "import qualified Godot.Enums." ++ [letter]
+               | letter <- letters,
+                 any (isInfixOf ("Godot.Enums." ++ [letter] ++ ".")) signatureTypes
+               ]
+            ++ [""]
             ++ concatMap renderFunction functions
   where
+    signatureTypes = concat [functionResult f : map snd (functionParameters f) | f <- functions]
     types =
       "Object"
         : [ typeName (builtinName b)

@@ -15,7 +15,8 @@ module VrSandbox.Hand
   )
 where
 
-import Data.Int (Int64)
+import Godot.Enumeration (Flags, hasFlag)
+import Godot.Enums.X (XRHandTrackerHandJointFlags (..), XRHandTrackerHandTrackingSource (..))
 import Godot.Types (Vector3 (..))
 
 -- | The device a reading comes from.
@@ -40,18 +41,16 @@ data TrackingSource
     OtherSource
   deriving (Eq, Show)
 
--- | The meaning of a value of @XRHandTracker.HandTrackingSource@: unknown,
--- unobstructed, controller or not tracked
-trackingSourceOf :: Int64 -> TrackingSource
-trackingSourceOf number = case number of
-  0 -> UnknownSource
-  1 -> Unobstructed
+-- | The meaning of where a tracker says that its joints come from
+trackingSourceOf :: XRHandTrackerHandTrackingSource -> TrackingSource
+trackingSourceOf from = case from of
+  XRHandTrackerHandTrackingSourceUnknown -> UnknownSource
+  XRHandTrackerHandTrackingSourceUnobstructed -> Unobstructed
   _ -> OtherSource
 
 -- | Whether the flags of a joint say that its position is valid
--- (@HAND_JOINT_FLAG_POSITION_VALID@, 4)
-positionKnown :: Int64 -> Bool
-positionKnown flags = odd (flags `div` 4)
+positionKnown :: Flags XRHandTrackerHandJointFlags -> Bool
+positionKnown = hasFlag XRHandTrackerHandJointFlagsPositionValid
 
 data TrackedReading = TrackedReading
   { trackingSource :: TrackingSource,

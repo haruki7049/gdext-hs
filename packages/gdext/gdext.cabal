@@ -80,9 +80,37 @@ library
     Godot.Classes.Y
     Godot.Classes.Z
     Godot.Core
+    Godot.Enumeration
+    Godot.Enums.A
+    Godot.Enums.B
+    Godot.Enums.C
+    Godot.Enums.D
+    Godot.Enums.E
+    Godot.Enums.F
+    Godot.Enums.G
+    Godot.Enums.H
+    Godot.Enums.I
+    Godot.Enums.J
+    Godot.Enums.K
+    Godot.Enums.L
+    Godot.Enums.M
+    Godot.Enums.N
+    Godot.Enums.O
+    Godot.Enums.P
+    Godot.Enums.Q
+    Godot.Enums.R
+    Godot.Enums.S
+    Godot.Enums.T
+    Godot.Enums.U
+    Godot.Enums.V
+    Godot.Enums.W
+    Godot.Enums.X
+    Godot.Enums.Y
+    Godot.Enums.Z
     Godot.Extension
     Godot.Handle
     Godot.Interface
+    Godot.Lifecycle
     Godot.Support
     Godot.Types
     Godot.Utility
@@ -143,6 +171,32 @@ library
     Godot.Classes.X
     Godot.Classes.Y
     Godot.Classes.Z
+    Godot.Enums.A
+    Godot.Enums.B
+    Godot.Enums.C
+    Godot.Enums.D
+    Godot.Enums.E
+    Godot.Enums.F
+    Godot.Enums.G
+    Godot.Enums.H
+    Godot.Enums.I
+    Godot.Enums.J
+    Godot.Enums.K
+    Godot.Enums.L
+    Godot.Enums.M
+    Godot.Enums.N
+    Godot.Enums.O
+    Godot.Enums.P
+    Godot.Enums.Q
+    Godot.Enums.R
+    Godot.Enums.S
+    Godot.Enums.T
+    Godot.Enums.U
+    Godot.Enums.V
+    Godot.Enums.W
+    Godot.Enums.X
+    Godot.Enums.Y
+    Godot.Enums.Z
     Godot.Types
     Godot.Utility
     Godot.Variant
@@ -164,7 +218,9 @@ test-suite tests
   other-modules:
     Codegen
     CodegenSpec
+    EnumerationSpec
     HandleSpec
+    LifecycleSpec
     MonadSpec
     Paths_gdext
 
