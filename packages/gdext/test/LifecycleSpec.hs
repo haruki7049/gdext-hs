@@ -1,18 +1,21 @@
 module LifecycleSpec (spec) where
 
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
-import Foreign.Ptr (nullPtr)
+import Foreign.Marshal.Alloc (alloca)
+import Foreign.Ptr (castPtr, nullPtr)
+import Foreign.Storable (peek, poke)
 import Godot.Core
 import Godot.Lifecycle
+import Godot.VirtualMethod
 import MonadSpec (noEngine)
 import Test.Hspec
 
 -- | Virtual methods which note what runs, with the state they get.
-noting :: IORef [String] -> [Virtual Int]
+noting :: IORef [String] -> [Virtual () Int]
 noting seen =
-  [ BeforeReady "_enter_tree" (\_ _ -> note "enter"),
-    Virtual "_process" (\ref _ -> modifyState ref (+ 1) >> getState ref >>= note . ("process " ++) . show),
-    Virtual "_ready" (\ref _ -> getState ref >>= note . ("ready " ++) . show)
+  [ unsafeBeforeReady "_enter_tree" (\_ _ _ -> note "enter"),
+    unsafeVirtual "_process" (\ref _ _ -> modifyState ref (+ 1) >> getState ref >>= note . ("process " ++) . show),
+    unsafeVirtual "_ready" (\ref _ _ -> getState ref >>= note . ("ready " ++) . show)
   ]
   where
     note text = liftIO (modifyIORef' seen (++ [text]))
@@ -25,7 +28,7 @@ run lifecycle calls = do
       virtuals = noting seen
   runGodot noEngine $ do
     made <- createInstance life (borrowedObject nullPtr)
-    mapM_ (\name -> dispatch life virtuals name made nullPtr) calls
+    mapM_ (\name -> dispatch life virtuals name made nullPtr nullPtr) calls
   readIORef seen
 
 -- | A state of 10, noting when it is made.
@@ -51,10 +54,38 @@ spec = describe "Lifecycle" $ do
     let life = AtReady (\_ -> fail "no")
         virtuals = noting seen
     made <- runGodot noEngine (createInstance life (borrowedObject nullPtr))
-    runGodot noEngine (dispatch life virtuals "_ready" made nullPtr) `shouldThrow` anyIOException
-    runGodot noEngine (dispatch life virtuals "_process" made nullPtr)
+    runGodot noEngine (dispatch life virtuals "_ready" made nullPtr nullPtr) `shouldThrow` anyIOException
+    runGodot noEngine (dispatch life virtuals "_process" made nullPtr nullPtr)
     readIORef seen `shouldReturn` []
 
   it "offers _ready to the engine for a state which is made there" $ do
     methodNames (AtReady (\_ -> pure (0 :: Int))) [] `shouldBe` ["_ready"]
-    methodNames (AtCreation (\_ -> pure (0 :: Int))) [BeforeReady "_exit_tree" (\_ _ -> pure ())] `shouldBe` ["_exit_tree"]
+    methodNames (AtCreation (\_ -> pure (0 :: Int))) [unsafeBeforeReady "_exit_tree" (\_ _ _ -> pure ())] `shouldBe` ["_exit_tree"]
+
+  it "writes the default result of a method which does not run" $
+    result atReady [virtual answer (\_ -> pure 5)] `shouldReturn` (-1)
+
+  it "writes the result of the implementation" $
+    result (const (AtCreation (\_ -> pure 0))) [virtual answer getState] `shouldReturn` 0
+
+  it "takes the result of the last of several implementations" $
+    result (const (AtCreation (\_ -> pure 0))) [virtual answer (\_ -> pure 5), virtual answer (\_ -> pure 6)]
+      `shouldReturn` 6
+
+-- | A method which returns a number, with -1 for a call which reaches no
+-- implementation.
+answer :: VirtualMethod () (GodotM Int)
+answer =
+  unsafeVirtualMethod "_answer" (\pointer -> poke (castPtr pointer) (-1 :: Int)) $
+    \implementation _ pointer -> implementation >>= liftIO . poke (castPtr pointer)
+
+-- | The result of a call of 'answer' on a new instance.
+result :: (IORef [String] -> Lifecycle Int) -> [Virtual () Int] -> IO Int
+result lifecycle virtuals = do
+  life <- lifecycle <$> newIORef []
+  alloca $ \pointer -> do
+    poke pointer 100
+    runGodot noEngine $ do
+      made <- createInstance life (borrowedObject nullPtr)
+      dispatch life virtuals "_answer" made nullPtr (castPtr pointer)
+    peek pointer

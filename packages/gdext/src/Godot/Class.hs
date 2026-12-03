@@ -1,19 +1,39 @@
+{-# LANGUAGE ExistentialQuantification #-}
 {-# LANGUAGE ForeignFunctionInterface #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
 -- | Registration of an extension class whose instances carry a Haskell state,
 -- which the library keeps (see "Godot.Lifecycle").
+--
+-- The parent class is a value of "Godot.ClassTags", and virtual methods are
+-- implemented with their descriptions in @Godot.Virtuals.A@ to
+-- @Godot.Virtuals.Z@, which also fix the types of the arguments and results:
+--
+-- > ClassSpec
+-- >   { className = "Spinner",
+-- >     parentClass = node2DClass,
+-- >     lifecycle = AtReady ready,
+-- >     virtuals = [virtual nodeVirtualProcess process]
+-- >   }
+-- >
+-- > process :: Ref Spinner -> Double -> GodotM ()
 module Godot.Class
   ( ClassSpec (..),
     Lifecycle (..),
-    Virtual (..),
     Ref,
     getState,
     putState,
     modifyState,
     updateState,
+    Virtual,
+    virtual,
+    beforeReady,
+    unsafeVirtual,
+    unsafeBeforeReady,
+    EngineClass,
+    unsafeEngineClass,
+    VirtualMethod,
     registerClass,
-    peekDouble,
     guarded,
   )
 where
@@ -21,7 +41,6 @@ where
 import Control.Exception (SomeException, catch, displayException)
 import Control.Monad (forM, forM_, unless)
 import Data.Word (Word32, Word8)
-import Foreign.C.Types (CDouble (..))
 import Foreign.Ptr (FunPtr, Ptr, castPtr, freeHaskellFunPtr, nullFunPtr, nullPtr)
 import Foreign.StablePtr
   ( castPtrToStablePtr,
@@ -30,10 +49,11 @@ import Foreign.StablePtr
     freeStablePtr,
     newStablePtr,
   )
-import Foreign.Storable (peek, peekElemOff)
+import Foreign.Storable (peek)
 import Godot.Core
 import Godot.Interface
 import Godot.Lifecycle
+import Godot.VirtualMethod
 import System.IO (hPutStrLn, stderr)
 
 type CreateInstance = Ptr () -> Word8 -> IO (Ptr ())
@@ -59,12 +79,14 @@ foreign import ccall safe "hs_gd_register_class"
     FunPtr GetVirtual ->
     IO ()
 
-data ClassSpec s = ClassSpec
+-- | A class of an extension. The virtual methods have to belong to the parent
+-- class or to one which it is derived from.
+data ClassSpec s = forall p. ClassSpec
   { className :: String,
-    parentName :: String,
+    parentClass :: EngineClass p,
     -- | When and how the state of an instance is made
     lifecycle :: Lifecycle s,
-    virtuals :: [Virtual s]
+    virtuals :: [Virtual p s]
   }
 
 foreign import ccall "wrapper"
@@ -79,13 +101,6 @@ foreign import ccall "wrapper"
 foreign import ccall "wrapper"
   wrapGetVirtual :: GetVirtual -> IO (FunPtr GetVirtual)
 
--- | Reads the first argument of a virtual method as a @float@.
-peekDouble :: (MonadIO m) => Ptr (Ptr ()) -> m Double
-peekDouble arguments = liftIO $ do
-  first <- peekElemOff arguments 0
-  CDouble value <- peek (castPtr first)
-  pure value
-
 -- | Keeps Haskell exceptions from escaping into the engine, which would abort
 -- the whole process.
 guarded :: String -> a -> IO a -> IO a
@@ -96,18 +111,18 @@ guarded label fallback action =
 
 -- | Registers the class and returns the action that unregisters it.
 registerClass :: ClassSpec s -> GodotM (GodotM ())
-registerClass spec = withContext $ \ctx -> do
+registerClass (ClassSpec registered base life implementations) = withContext $ \ctx -> do
   let api = interface ctx
-  name <- stringName ctx (className spec)
-  parent <- stringName ctx (parentName spec)
+  name <- stringName ctx registered
+  parent <- stringName ctx (engineClassName base)
 
-  methods <- forM (methodNames (lifecycle spec) (virtuals spec)) $ \method -> do
+  methods <- forM (methodNames life implementations) $ \method -> do
     methodName <- stringName ctx method
-    callback <- wrapCallVirtual $ \instancePtr arguments _result ->
+    callback <- wrapCallVirtual $ \instancePtr arguments result ->
       guarded method () $ do
         releasePendingValues ctx
         made <- deRefStablePtr (castPtrToStablePtr instancePtr)
-        runGodot ctx (dispatch (lifecycle spec) (virtuals spec) method made arguments)
+        runGodot ctx (dispatch life implementations method made arguments result)
     pure (methodName, callback)
 
   create <- wrapCreateInstance $ \_classData notifyPostInitialize ->
@@ -115,7 +130,7 @@ registerClass spec = withContext $ \ctx -> do
       pointer <- classdbConstructObject2 api parent
       releasePendingValues ctx
       let object = borrowedObject pointer
-      made <- runGodot ctx (createInstance (lifecycle spec) object)
+      made <- runGodot ctx (createInstance life object)
       stable <- newStablePtr made
       objectSetInstance api pointer name (castStablePtrToPtr stable)
       unless (notifyPostInitialize == 0) $

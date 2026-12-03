@@ -14,7 +14,8 @@ import Data.List (intercalate)
 import Game.Font (Cell (..))
 import qualified Game.Font as Font
 import Godot.Builtin.P (packedVector2ArrayNew, packedVector2ArrayPushBack)
-import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, Virtual (Virtual), getState, modifyState, peekDouble)
+import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, getState, modifyState, virtual)
+import Godot.ClassTags (node2DClass)
 import Godot.Classes.C
   ( canvasItemDrawArc,
     canvasItemDrawCircle,
@@ -67,6 +68,8 @@ import Godot.Enums.N (NodeInternalMode (..))
 import Godot.Enums.T (TweenEaseType (..), TweenTransitionType (..))
 import Godot.Utility (gdPrint, gdRandfRange, gdRandomize)
 import Godot.Variant (Variant (VariantString, VariantVector2))
+import Godot.Virtuals.C (canvasItemVirtualDraw)
+import Godot.Virtuals.N (nodeVirtualProcess)
 
 -- State -----------------------------------------------------------------------
 
@@ -108,13 +111,11 @@ helloEcho :: String -> ClassSpec Hello
 helloEcho version =
   ClassSpec
     { className = "HelloEcho",
-      parentName = "Node2D",
+      parentClass = node2DClass,
       lifecycle = AtReady (ready version),
       virtuals =
-        [ Virtual "_process" $ \ref arguments -> do
-            delta <- peekDouble arguments
-            process ref delta,
-          Virtual "_draw" $ \ref _ -> draw ref
+        [ virtual nodeVirtualProcess process,
+          virtual canvasItemVirtualDraw draw
         ]
     }
 

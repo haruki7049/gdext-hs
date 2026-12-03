@@ -110,6 +110,9 @@ data Interface = Interface
     objectMethodBindPtrcall :: Ptr () -> Ptr () -> Ptr (Ptr ()) -> Ptr () -> IO (),
     objectSetInstance :: Ptr () -> Ptr () -> Ptr () -> IO (),
     objectDestroy :: Ptr () -> IO (),
+    variantNewCopy :: Ptr () -> Ptr () -> IO (),
+    refGetObject :: Ptr () -> IO (Ptr ()),
+    refSetObject :: Ptr () -> Ptr () -> IO (),
     globalGetSingleton :: Ptr () -> IO (Ptr ()),
     -- | Takes a C struct, so it is only passed on to a C helper.
     classdbRegisterExtensionClass5 :: FunPtr (),
@@ -273,6 +276,9 @@ loadInterface getProcAddress =
     <*> load mkPtrcall "object_method_bind_ptrcall"
     <*> load mkTernary "object_set_instance"
     <*> load mkUnary "object_destroy"
+    <*> load mkBinary "variant_new_copy"
+    <*> load mkUnaryReturn "ref_get_object"
+    <*> load mkBinary "ref_set_object"
     <*> load mkUnaryReturn "global_get_singleton"
     <*> lookupFunction "classdb_register_extension_class5"
     <*> lookupFunction "get_godot_version2"

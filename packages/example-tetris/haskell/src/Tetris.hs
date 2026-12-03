@@ -9,9 +9,8 @@ where
 
 import Control.Monad (forM, forM_, when, zipWithM_)
 import Control.Monad.IO.Class (liftIO)
-import Foreign.Ptr (Ptr, castPtr)
-import Foreign.Storable (peek, peekElemOff)
-import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, Virtual (Virtual), getState, peekDouble, updateState)
+import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, getState, updateState, virtual)
+import Godot.ClassTags (node2DClass)
 import Godot.Classes.C
   ( canvasItemDrawRect,
     canvasItemQueueRedraw,
@@ -48,11 +47,13 @@ import Godot.Classes.N (nodeAddChild, nodeGetTree)
 import Godot.Classes.O (objectIsClass)
 import Godot.Classes.R (renderingServerSetDefaultClearColor, renderingServerSingleton)
 import Godot.Classes.S (sceneTreeQuit)
-import Godot.Core (Color (..), GodotM, Object, Rect2 (..), Vector2 (..), borrowedObject)
+import Godot.Core (Color (..), GodotM, Object, Rect2 (..), Vector2 (..))
 import Godot.Enums.H (HorizontalAlignment (..))
 import Godot.Enums.N (NodeInternalMode (..))
 import Godot.Utility (gdPrint, gdRandi, gdRandomize)
 import Godot.Variant (Variant (VariantString))
+import Godot.Virtuals.C (canvasItemVirtualDraw)
+import Godot.Virtuals.N (nodeVirtualInput, nodeVirtualProcess)
 import System.Environment (lookupEnv)
 import Tetris.Input (Raw (..))
 import Tetris.Session
@@ -76,14 +77,12 @@ tetris :: ClassSpec Running
 tetris =
   ClassSpec
     { className = "Tetris",
-      parentName = "Node2D",
+      parentClass = node2DClass,
       lifecycle = AtReady ready,
       virtuals =
-        [ Virtual "_process" $ \ref arguments -> do
-            delta <- peekDouble arguments
-            process ref delta,
-          Virtual "_input" input,
-          Virtual "_draw" $ \ref _ -> draw ref
+        [ virtual nodeVirtualProcess process,
+          virtual nodeVirtualInput input,
+          virtual canvasItemVirtualDraw draw
         ]
     }
 
@@ -134,11 +133,8 @@ draw ref = do
     canvasItemDrawRect (self run) (Rect2 (Vector2 x y) (Vector2 w h)) (Color r gr b a) True (-1) False
 
 -- | The events of the keyboard and of the gamepad.
-input :: Ref Running -> Ptr (Ptr ()) -> GodotM ()
-input ref arguments = do
-  -- The argument points to the pointer to the event
-  first <- liftIO (peekElemOff arguments 0)
-  event <- borrowedObject <$> liftIO (peek (castPtr first :: Ptr (Ptr ())))
+input :: Ref Running -> Object -> GodotM ()
+input ref event = do
   raw <- rawOf event
   forM_ raw $ \event' -> change ref (\s -> (onEvent event' s, ()))
 

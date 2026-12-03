@@ -43,6 +43,33 @@ module Godot.Support
     -- * Changing values which Haskell holds by value
     updateStorable,
     updateString,
+
+    -- * Arguments of virtual methods
+    argumentBool,
+    argumentStorable,
+    argumentString,
+    argumentStringName,
+    argumentNodePath,
+    argumentVariant,
+    argumentObject,
+    argumentBorrowed,
+    argumentReference,
+    argumentOpaque,
+
+    -- * Results of virtual methods
+    noDefault,
+    defaultStorable,
+    returnNothing,
+    returnBool,
+    returnStorable,
+    returnString,
+    returnStringName,
+    returnNodePath,
+    returnVariant,
+    returnObject,
+    returnReference,
+    returnOpaque,
+    returnTypedArray,
   )
 where
 
@@ -53,13 +80,13 @@ import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
 import Foreign.C.Types (CInt)
 import Foreign.Marshal.Alloc (alloca, allocaBytes, free, mallocBytes)
-import Foreign.Marshal.Utils (fillBytes, toBool, with)
+import Foreign.Marshal.Utils (fillBytes, fromBool, toBool, with)
 import Foreign.Ptr (FunPtr, Ptr, castPtr, nullFunPtr, nullPtr)
 import Foreign.Storable (Storable (..))
 import Godot.Core
 import Godot.Handle (newHandle, withHandle)
 import Godot.Interface
-import Godot.Variant (Variant, peekVariant)
+import Godot.Variant (Variant, peekVariant, withVariant)
 
 -- | A call which writes its result to the destination.
 type Invocation = Ptr () -> IO ()
@@ -194,6 +221,9 @@ typeNodePath = 22
 textSize :: Int
 textSize = 8
 
+typeArray :: CInt
+typeArray = 28
+
 resultText :: Context -> CInt -> (Ptr () -> IO String) -> Invocation -> IO String
 resultText ctx variantType readValue invoke =
   allocaBytes textSize $ \value ->
@@ -266,3 +296,103 @@ updateStorable value change =
 updateString :: Context -> String -> (Ptr () -> IO ()) -> IO String
 updateString ctx text change =
   withArg (argString ctx text) $ \pointer -> change pointer >> peekString ctx pointer
+
+-- Virtual methods -------------------------------------------------------------
+
+-- The arguments of a virtual method belong to the engine, so what is kept of
+-- them is copied. The pointer for the result refers to an initialized value of
+-- the result type, except for plain memory, which may be anything.
+
+argumentPointer :: Ptr (Ptr ()) -> Int -> IO (Ptr ())
+argumentPointer = peekElemOff
+
+argumentStorable :: (Storable a) => Ptr (Ptr ()) -> Int -> IO a
+argumentStorable arguments index = argumentPointer arguments index >>= peek . castPtr
+
+argumentBool :: Ptr (Ptr ()) -> Int -> IO Bool
+argumentBool arguments index = toBool <$> (argumentStorable arguments index :: IO Word8)
+
+argumentString, argumentStringName, argumentNodePath :: Context -> Ptr (Ptr ()) -> Int -> IO String
+argumentString ctx arguments index = argumentPointer arguments index >>= peekString ctx
+argumentStringName ctx arguments index = argumentPointer arguments index >>= peekAsString ctx 2
+argumentNodePath ctx arguments index = argumentPointer arguments index >>= peekAsString ctx 3
+
+argumentVariant :: Context -> Ptr (Ptr ()) -> Int -> IO Variant
+argumentVariant ctx arguments index = argumentPointer arguments index >>= peekVariant ctx
+
+-- | An object of which it is only known that it is an @Object@.
+argumentObject :: Context -> Ptr (Ptr ()) -> Int -> IO Object
+argumentObject ctx arguments index = argumentStorable arguments index >>= retainObject ctx
+
+-- | An object of a class which is not @RefCounted@.
+argumentBorrowed :: Ptr (Ptr ()) -> Int -> IO Object
+argumentBorrowed arguments index = borrowedObject <$> argumentStorable arguments index
+
+-- | An object of a @RefCounted@ class, which is passed as a reference.
+argumentReference :: Context -> Ptr (Ptr ()) -> Int -> IO Object
+argumentReference ctx arguments index =
+  argumentPointer arguments index >>= refGetObject (interface ctx) >>= retainObject ctx
+
+argumentOpaque :: forall a. (Opaque a) => Context -> Ptr (Ptr ()) -> Int -> IO a
+argumentOpaque ctx arguments index = do
+  source <- argumentPointer arguments index
+  -- Constructor 1 of every type is the copy constructor.
+  constructedOpaque ctx $ \value ->
+    construct ctx (opaqueType (Proxy :: Proxy a)) 1 value [source]
+
+-- | For results which the engine has initialized.
+noDefault :: Ptr () -> IO ()
+noDefault _ = pure ()
+
+-- | For results in plain memory: zero.
+defaultStorable :: forall a. (Storable a) => Proxy a -> Ptr () -> IO ()
+defaultStorable _ result = fillBytes result 0 (sizeOf (undefined :: a))
+
+returnNothing :: Ptr () -> () -> IO ()
+returnNothing _ () = pure ()
+
+returnStorable :: (Storable a) => Ptr () -> a -> IO ()
+returnStorable result = poke (castPtr result)
+
+returnBool :: Ptr () -> Bool -> IO ()
+returnBool result value = returnStorable result (fromBool value :: Word8)
+
+-- | Replaces the value by one made from the text, with the constructor of the
+-- given index which takes a @String@.
+returnText :: Context -> CInt -> Int -> Ptr () -> String -> IO ()
+returnText ctx variantType index result text =
+  withArg (argString ctx text) $ \string -> do
+    destroy ctx variantType result
+    construct ctx variantType index result [string]
+
+returnString, returnStringName, returnNodePath :: Context -> Ptr () -> String -> IO ()
+returnString ctx = returnText ctx typeString 1
+returnStringName ctx = returnText ctx typeStringName 2
+returnNodePath ctx = returnText ctx typeNodePath 2
+
+returnVariant :: Context -> Ptr () -> Variant -> IO ()
+returnVariant ctx result value =
+  withVariant ctx value $ \source -> do
+    variantDestroy (interface ctx) result
+    variantNewCopy (interface ctx) result source
+
+returnObject :: Ptr () -> Object -> IO ()
+returnObject result object = withObject object (returnStorable result)
+
+-- | The engine takes a reference of its own.
+returnReference :: Context -> Ptr () -> Object -> IO ()
+returnReference ctx result object = withObject object (refSetObject (interface ctx) result)
+
+returnOpaque :: forall a. (Opaque a) => Context -> Ptr () -> a -> IO ()
+returnOpaque ctx result value =
+  withHandle (opaqueHandle value) $ \source -> do
+    let variantType = opaqueType (Proxy :: Proxy a)
+    destroy ctx variantType result
+    construct ctx variantType 1 result [source]
+
+-- | A typed array keeps its type: the elements are assigned to it with
+-- @Array.assign@, whose hash this takes. The engine reports elements of another
+-- type.
+returnTypedArray :: (Opaque a) => Context -> Int64 -> Ptr () -> a -> IO ()
+returnTypedArray ctx hash result value =
+  callBuiltin ctx typeArray "assign" hash result [argOpaque value] nullPtr
