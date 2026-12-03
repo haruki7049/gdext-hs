@@ -53,6 +53,29 @@ have found the runtime. `XR_RUNTIME_JSON` selects it, for example on NixOS:
 XR_RUNTIME_JSON=/run/current-system/sw/share/openxr/1/openxr_wivrn.json just run
 ```
 
+### Refresh rate
+
+This example supports refresh rates **up to 90 Hz**. In the WiVRn app of the
+headset, set "Refresh rate" to 72, 80 or 90 Hz. Do not use 120 Hz, and avoid
+"Auto": it chooses by the frame time of the application, which says nothing about
+the video encoder, so it may choose 120 Hz.
+
+The game does not enforce this limit: it follows the rate of the headset.
+
+The limit comes from the video encoder of the PC, not from the game. WiVRn encodes
+the picture of both eyes on the GPU before it sends it to the headset. Measured
+with a Radeon RX 6700 XT, connected over USB, with two H.265 10-bit streams of
+2176x2304:
+
+- Encoding one frame takes about 10.7 ms. At 90 Hz, with 11.1 ms for each frame,
+  the encoder is about 97% busy.
+- At 120 Hz, with 8.3 ms for each frame, the encoder cannot keep up, and the
+  headset missed about 30 frames every second. The game itself still ran at
+  120 FPS.
+
+As little is left at 90 Hz, a higher streaming resolution or passthrough, which
+adds a third video stream, may require a lower rate. Other GPUs have other limits.
+
 ## Tests
 
 ```sh
