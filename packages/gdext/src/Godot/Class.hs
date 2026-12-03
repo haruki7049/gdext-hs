@@ -1,10 +1,17 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
--- | Registration of an extension class whose instances carry a Haskell state.
+-- | Registration of an extension class whose instances carry a Haskell state,
+-- which the library keeps (see "Godot.Lifecycle").
 module Godot.Class
   ( ClassSpec (..),
+    Lifecycle (..),
     Virtual (..),
+    Ref,
+    getState,
+    putState,
+    modifyState,
+    updateState,
     registerClass,
     peekDouble,
     guarded,
@@ -26,6 +33,7 @@ import Foreign.StablePtr
 import Foreign.Storable (peek, peekElemOff)
 import Godot.Core
 import Godot.Interface
+import Godot.Lifecycle
 import System.IO (hPutStrLn, stderr)
 
 type CreateInstance = Ptr () -> Word8 -> IO (Ptr ())
@@ -51,18 +59,11 @@ foreign import ccall safe "hs_gd_register_class"
     FunPtr GetVirtual ->
     IO ()
 
--- | A virtual method of the parent class, such as @_ready@.
-data Virtual s = Virtual
-  { virtualName :: String,
-    -- | Receives the instance state and the pointers to the arguments.
-    virtualCall :: s -> Ptr (Ptr ()) -> GodotM ()
-  }
-
 data ClassSpec s = ClassSpec
   { className :: String,
     parentName :: String,
-    -- | Creates the state of a new instance, given the engine object.
-    newInstance :: Object -> GodotM s,
+    -- | When and how the state of an instance is made
+    lifecycle :: Lifecycle s,
     virtuals :: [Virtual s]
   }
 
@@ -100,13 +101,13 @@ registerClass spec = withContext $ \ctx -> do
   name <- stringName ctx (className spec)
   parent <- stringName ctx (parentName spec)
 
-  methods <- forM (virtuals spec) $ \virtual -> do
-    methodName <- stringName ctx (virtualName virtual)
+  methods <- forM (methodNames (lifecycle spec) (virtuals spec)) $ \method -> do
+    methodName <- stringName ctx method
     callback <- wrapCallVirtual $ \instancePtr arguments _result ->
-      guarded (virtualName virtual) () $ do
+      guarded method () $ do
         releasePendingValues ctx
-        state <- deRefStablePtr (castPtrToStablePtr instancePtr)
-        runGodot ctx (virtualCall virtual state arguments)
+        made <- deRefStablePtr (castPtrToStablePtr instancePtr)
+        runGodot ctx (dispatch (lifecycle spec) (virtuals spec) method made arguments)
     pure (methodName, callback)
 
   create <- wrapCreateInstance $ \_classData notifyPostInitialize ->
@@ -114,8 +115,8 @@ registerClass spec = withContext $ \ctx -> do
       pointer <- classdbConstructObject2 api parent
       releasePendingValues ctx
       let object = borrowedObject pointer
-      state <- runGodot ctx (newInstance spec object)
-      stable <- newStablePtr state
+      made <- runGodot ctx (createInstance (lifecycle spec) object)
+      stable <- newStablePtr made
       objectSetInstance api pointer name (castStablePtrToPtr stable)
       unless (notifyPostInitialize == 0) $
         runGodot ctx $

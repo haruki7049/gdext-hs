@@ -43,6 +43,8 @@ import Godot.Classes.R
     renderingDeviceTextureCreateFromExtension,
   )
 import Godot.Core (GodotM, MonadIO (..), Object, RID (..))
+import Godot.Enumeration (flags)
+import Godot.Enums.R (RenderingDeviceDataFormat (..), RenderingDeviceTextureSamples (..), RenderingDeviceTextureType (..), RenderingDeviceTextureUsageBits (..))
 import System.IO (hPutStrLn, stderr)
 import UnliftIO.IORef (IORef, atomicModifyIORef', modifyIORef', newIORef)
 import Wlroots.Buffer
@@ -122,18 +124,16 @@ ringSize ring = (ringWidth ring, ringHeight ring)
 ringLength :: Int
 ringLength = 3
 
--- | A texture of Godot made of the image, which it samples. The numbers are
--- @TEXTURE_TYPE_2D@, @DATA_FORMAT_B8G8R8A8_UNORM@, @TEXTURE_SAMPLES_1@, and
--- @TEXTURE_USAGE_SAMPLING_BIT@ with @TEXTURE_USAGE_CAN_COPY_FROM_BIT@.
+-- | A texture of Godot made of the image, which it samples.
 makeTexture :: Presenter -> Image -> Int -> GodotM (Maybe RID)
 makeTexture presenter image height = do
   rid <-
     renderingDeviceTextureCreateFromExtension
       (device presenter)
-      1
-      43
-      0
-      129
+      RenderingDeviceTextureType2d
+      RenderingDeviceDataFormatB8g8r8a8Unorm
+      RenderingDeviceTextureSamples1
+      (flags [RenderingDeviceTextureUsageBitsSamplingBit, RenderingDeviceTextureUsageBitsCanCopyFromBit])
       (fromIntegral (imageHandle image))
       (fromIntegral (imageWidth image))
       (fromIntegral height)

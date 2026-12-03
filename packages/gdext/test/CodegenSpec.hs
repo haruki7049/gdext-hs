@@ -29,7 +29,8 @@ fixture =
       apiOperators = [],
       apiClasses = [],
       apiUtilities = [],
-      apiSingletons = []
+      apiSingletons = [],
+      apiEnums = []
     }
 
 render :: Api -> String
@@ -201,7 +202,7 @@ spec = do
 
     it "calls a static method without self, and passes enums, pointers and typed arrays" $ do
       classModule 'N'
-        `shouldSatisfy` isInfixOf "nodeMake :: Int64 -> Ptr () -> GArray -> GodotM Object"
+        `shouldSatisfy` isInfixOf "nodeMake :: Godot.Enums.N.NodeMode -> Ptr () -> GArray -> GodotM Object"
       classModule 'N' `shouldSatisfy` isInfixOf "\"make\" 2 Nothing"
 
     it "leaves out the methods with a variable number of arguments" $
@@ -214,6 +215,44 @@ spec = do
     it "rejects two functions with the same name" $
       renderClasses engine {apiClasses = apiClasses engine ++ apiClasses engine}
         `shouldSatisfy` either (isInfixOf "Functions with the same name") (const False)
+
+  describe "renderEnums" $ do
+    let freeze = Enumeration "RigidBody3D.FreezeMode" False [("FREEZE_MODE_STATIC", 0), ("FREEZE_MODE_KINEMATIC", 1)]
+        resource = Enumeration "Mask" True [("MASK_ONE", 1), ("MASK_FIRST", 1), ("MASK_LESS", -1)]
+        output = either error id (renderEnums fixture {apiEnums = [freeze, resource]})
+        of' letter = output !! (fromEnum letter - fromEnum 'A')
+
+    it "names the values after the type, without the words they share" $ do
+      map fst (enumConstructors freeze) `shouldBe` ["RigidBody3DFreezeModeStatic", "RigidBody3DFreezeModeKinematic"]
+      enumConstructors (Enumeration "Key" False [("KEY_NONE", 0)]) `shouldBe` [("KeyNone", 0)]
+      map fst (enumConstructors (Enumeration "Error" False [("OK", 0), ("ERR_BUSY", 1)])) `shouldBe` ["ErrorOk", "ErrorErrBusy"]
+
+    it "renders a data type with a constructor for the numbers which are not listed" $ do
+      of' 'R' `shouldSatisfy` isInfixOf "data RigidBody3DFreezeMode\n  = RigidBody3DFreezeModeStatic\n  | RigidBody3DFreezeModeKinematic\n  | RigidBody3DFreezeModeUnrecognized !Int64"
+      of' 'R' `shouldSatisfy` isInfixOf "    _ -> RigidBody3DFreezeModeUnrecognized number"
+
+    it "does not export that constructor" $
+      of' 'R' `shouldSatisfy` isInfixOf "  ( RigidBody3DFreezeMode (RigidBody3DFreezeModeStatic, RigidBody3DFreezeModeKinematic)\n  )"
+
+    it "makes a pattern synonym of a second name of a number" $ do
+      of' 'M' `shouldSatisfy` isInfixOf "pattern MaskFirst :: Mask\npattern MaskFirst = MaskOne"
+      of' 'M' `shouldSatisfy` isInfixOf "    -1 -> MaskLess"
+
+    it "renders a module for every letter" $ do
+      length output `shouldBe` 26
+      of' 'A' `shouldSatisfy` isInfixOf "module Godot.Enums.A () where"
+
+    it "rejects two values with the same name" $
+      renderEnums fixture {apiEnums = [Enumeration "A" False [("B_C", 0)], Enumeration "A" False []]}
+        `shouldSatisfy` either (isInfixOf "same name") (const False)
+
+    it "passes enumerations and flags in the calls of classes" $ do
+      let api = engine {apiClasses = [Class "Node" False True [Method "set" 1 ["bitfield::Mask"] (Just "enum::Mask") False False]], apiSingletons = [], apiEnums = [resource]}
+          node = either error id (renderClasses api) !! 13
+      node `shouldSatisfy` isInfixOf "nodeSet :: Object -> (E.Flags Godot.Enums.M.Mask) -> GodotM Godot.Enums.M.Mask"
+      node `shouldSatisfy` isInfixOf "E.fromRaw <$> S.resultStorable"
+      node `shouldSatisfy` isInfixOf "C.argStorable (E.flagsToRaw a0)"
+      node `shouldSatisfy` isInfixOf "import qualified Godot.Enums.M"
 
   describe "renderUtility" $ do
     it "prefixes the names" $
@@ -253,6 +292,7 @@ spec = do
               Class "SceneTree" False False []
             ],
           apiSingletons = [("SceneTree", "SceneTree")],
+          apiEnums = [Enumeration "Node.Mode" False [("MODE_A", 0)]],
           apiUtilities =
             [ Method "sin" 5 ["float"] (Just "float") True False,
               Method "print" 6 ["Variant"] Nothing True True

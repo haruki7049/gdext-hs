@@ -14,7 +14,7 @@ import Data.List (intercalate)
 import Game.Font (Cell (..))
 import qualified Game.Font as Font
 import Godot.Builtin.P (packedVector2ArrayNew, packedVector2ArrayPushBack)
-import Godot.Class (ClassSpec (..), Virtual (Virtual), peekDouble)
+import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, Virtual (Virtual), getState, modifyState, peekDouble)
 import Godot.Classes.C
   ( canvasItemDrawArc,
     canvasItemDrawCircle,
@@ -62,20 +62,21 @@ import Godot.Classes.R
   )
 import Godot.Classes.T (tweenSetParallel, tweenTweenProperty)
 import Godot.Core (Color (..), GodotM, Object, Rect2 (..), Vector2 (..))
+import Godot.Enums.H (HorizontalAlignment (..))
+import Godot.Enums.N (NodeInternalMode (..))
+import Godot.Enums.T (TweenEaseType (..), TweenTransitionType (..))
 import Godot.Utility (gdPrint, gdRandfRange, gdRandomize)
 import Godot.Variant (Variant (VariantString, VariantVector2))
-import UnliftIO.IORef (IORef, newIORef, readIORef, writeIORef)
 
 -- State -----------------------------------------------------------------------
 
--- | State of one @HelloEcho@ node.
+-- | State of one @HelloEcho@ node: what @_ready@ has built, and the time which
+-- has passed since.
 data Hello = Hello
   { self :: Object,
-    playing :: IORef (Maybe Playing)
+    scene :: Scene,
+    clock :: Clock
   }
-
--- | The scene, once @_ready@ has built it, and the time which has passed in it.
-data Playing = Playing Scene Clock
 
 -- | What @_ready@ builds.
 data Scene = Scene
@@ -108,20 +109,19 @@ helloEcho version =
   ClassSpec
     { className = "HelloEcho",
       parentName = "Node2D",
-      newInstance = \object -> Hello object <$> newIORef Nothing,
+      lifecycle = AtReady (ready version),
       virtuals =
-        [ Virtual "_ready" $ \hello _ -> ready version hello,
-          Virtual "_process" $ \hello arguments -> do
+        [ Virtual "_process" $ \ref arguments -> do
             delta <- peekDouble arguments
-            process hello delta,
-          Virtual "_draw" $ \hello _ -> draw hello
+            process ref delta,
+          Virtual "_draw" $ \ref _ -> draw ref
         ]
     }
 
 -- Virtual methods -------------------------------------------------------------
 
-ready :: String -> Hello -> GodotM ()
-ready version hello = do
+ready :: String -> Object -> GodotM Hello
+ready version root = do
   gdRandomize
   displayServer <- displayServerSingleton
   -- The window 0 is the main one.
@@ -129,9 +129,9 @@ ready version hello = do
   renderingServer <- renderingServerSingleton
   renderingServerSetDefaultClearColor renderingServer backgroundColor
 
-  Rect2 _ size@(Vector2 width _) <- canvasItemGetViewportRect (self hello)
+  Rect2 _ size@(Vector2 width _) <- canvasItemGetViewportRect root
 
-  heading <- addLabel hello "Hello, Godot! (from Haskell)" 48 headingColor
+  heading <- addLabel root "Hello, Godot! (from Haskell)" 48 headingColor
   placeControl heading (headingRect size)
   controlSetPivotOffset heading (Vector2 (width / 2) 36)
 
@@ -141,53 +141,52 @@ ready version hello = do
     nodeSetName node (blockName index)
     start <- randomPoint size
     node2DSetPosition node start
-    addChild (self hello) node
+    addChild root node
     pure (Block node placement)
 
-  assemble (self hello) built
+  assemble root built
 
   os <- osSingleton
   osName <- osGetName os
   cpus <- osGetProcessorCount os
   display <- displayServerGetName displayServer
   let details = describe version osName cpus display (length built)
-  footer <- addLabel hello (footerText details) 18 footerColor
+  footer <- addLabel root (footerText details) 18 footerColor
   placeControl footer (footerRect size)
 
-  children <- nodeGetChildCount (self hello) False
+  children <- nodeGetChildCount root False
   say (readyMessage children)
   mapM_ say details
 
-  writeIORef (playing hello) (Just (Playing (Scene size side built heading) (Clock 0 0)))
+  pure (Hello root (Scene size side built heading) (Clock 0 0))
 
-process :: Hello -> Double -> GodotM ()
-process hello delta = do
-  state <- readIORef (playing hello)
-  forM_ state $ \(Playing current clock) -> do
-    let (next, due) = tick delta clock
-        now = elapsed next
+process :: Ref Hello -> Double -> GodotM ()
+process ref delta = do
+  hello <- getState ref
+  let current = scene hello
+      (next, due) = tick delta (clock hello)
+      now = elapsed next
 
-    forM_ (blocks current) $ \block ->
-      applyPose (blockNode block) (blockPose now (column (blockPlacement block)))
+  forM_ (blocks current) $ \block ->
+    applyPose (blockNode block) (blockPose now (column (blockPlacement block)))
 
-    let (titleScale, titleColor) = titlePulse now
-    controlSetScale (title current) titleScale
-    canvasItemSetModulate (title current) titleColor
+  let (titleScale, titleColor) = titlePulse now
+  controlSetScale (title current) titleScale
+  canvasItemSetModulate (title current) titleColor
 
-    forM_ due $ \number -> do
-      engine <- engineSingleton
-      fps <- engineGetFramesPerSecond engine
-      say (echoMessage number fps)
+  forM_ due $ \number -> do
+    engine <- engineSingleton
+    fps <- engineGetFramesPerSecond engine
+    say (echoMessage number fps)
 
-    writeIORef (playing hello) (Just (Playing current next))
-    canvasItemQueueRedraw (self hello)
+  modifyState ref (\h -> h {clock = next})
+  canvasItemQueueRedraw (self hello)
 
 -- | Draws behind the children.
-draw :: Hello -> GodotM ()
-draw hello = do
-  state <- readIORef (playing hello)
-  forM_ state $ \(Playing current clock) ->
-    mapM_ (render (self hello)) (scenery (elapsed clock) current)
+draw :: Ref Hello -> GodotM ()
+draw ref = do
+  hello <- getState ref
+  mapM_ (render (self hello)) (scenery (elapsed (clock hello)) (scene hello))
 
 -- Calls into the engine -------------------------------------------------------
 
@@ -198,18 +197,17 @@ say text = gdPrint (VariantString text) []
 addChild :: Object -> Object -> GodotM ()
 addChild parent child =
   -- Without a readable name, and not as an internal node
-  nodeAddChild parent child False 0
+  nodeAddChild parent child False NodeInternalModeDisabled
 
 -- | A centered label, added to the node.
-addLabel :: Hello -> String -> Int64 -> Color -> GodotM Object
-addLabel hello text fontSize color = do
+addLabel :: Object -> String -> Int64 -> Color -> GodotM Object
+addLabel parent text fontSize color = do
   label <- newLabel
   labelSetText label text
   controlAddThemeFontSizeOverride label "font_size" fontSize
   controlAddThemeColorOverride label "font_color" color
-  -- HORIZONTAL_ALIGNMENT_CENTER
-  labelSetHorizontalAlignment label 1
-  addChild (self hello) label
+  labelSetHorizontalAlignment label HorizontalAlignmentCenter
+  addChild parent label
   pure label
 
 placeControl :: Object -> Rect2 -> GodotM ()
@@ -253,9 +251,9 @@ tweenPosition ::
 tweenPosition tween node target duration delay = do
   tweener <-
     tweenTweenProperty tween node "position" (VariantVector2 target) duration
-  -- TRANS_BACK and EASE_OUT. Each setter returns the tweener again.
-  _ <- propertyTweenerSetTrans tweener 10
-  _ <- propertyTweenerSetEase tweener 1
+  -- Each setter returns the tweener again.
+  _ <- propertyTweenerSetTrans tweener TweenTransitionTypeBack
+  _ <- propertyTweenerSetEase tweener TweenEaseTypeOut
   void (propertyTweenerSetDelay tweener delay)
 
 randomPoint :: Vector2 -> GodotM Vector2
