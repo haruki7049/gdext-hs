@@ -88,7 +88,8 @@ The tests under `haskell/test` cover the pieces and the kicks of SRS, the 7-bag,
 the board and the clearing of lines, the rules (movement, rotation, drops,
 scoring, levels, gravity, lock delay, hold, game over, pause), the conversion of
 keyboard, gamepad button and stick events into actions (thresholds, dead zone,
-holding, several sources for one action), and the repeat of a held direction.
+holding, several sources for one action), the repeat of a held direction, and
+the frames of a whole session, up to the verdict of the smoke test.
 
 `just smoke` starts the game with `TETRIS_SMOKE=1`. The node then sends the
 events of `Tetris.Smoke` (keys, gamepad buttons and stick motion) to itself with
@@ -113,6 +114,7 @@ numbers a real controller reports, the dead zones of the driver) is not covered.
 | `haskell/src/Tetris/Input.hs` | Raw keyboard and gamepad events to actions |
 | `haskell/src/Tetris/Control.hs` | Actions to effects, with the repeat of a held direction |
 | `haskell/src/Tetris/View.hs` | What the game looks like, as rectangles and texts |
+| `haskell/src/Tetris/Session.hs` | Everything which changes while the node runs, and how frames and events change it |
 | `haskell/src/Tetris/Smoke.hs` | The script of the smoke test |
 | `haskell/plugin/Extension.hs` | Entry point: the classes to register |
 | `haskell/test/` | Unit tests |

@@ -20,6 +20,7 @@ module Wlroots.Compositor
   )
 where
 
+import Control.Monad.IO.Class (MonadIO (..))
 import Data.Word (Word32, Word8)
 import Foreign.C.Types (CInt (..))
 import Foreign.Marshal.Alloc (alloca)
@@ -34,51 +35,75 @@ data Compositor
 -- | @struct wlr_surface@
 data Surface
 
+foreign import ccall unsafe "wlr_compositor_create"
+  c_compositorCreate :: Ptr Display -> Word32 -> Ptr Renderer -> IO (Ptr Compositor)
+
 -- | Creates the @wl_compositor@ global. With a renderer, the buffers of the
 -- surfaces are made into textures on commit.
-foreign import ccall unsafe "wlr_compositor_create"
-  compositorCreate :: Ptr Display -> Word32 -> Ptr Renderer -> IO (Ptr Compositor)
+compositorCreate :: (MonadIO m) => Ptr Display -> Word32 -> Ptr Renderer -> m (Ptr Compositor)
+compositorCreate a b c = liftIO (c_compositorCreate a b c)
+
+foreign import ccall unsafe "wlr_subcompositor_create"
+  c_subcompositorCreate :: Ptr Display -> IO (Ptr ())
 
 -- | Creates the @wl_subcompositor@ global, for the clients which use subsurfaces.
-foreign import ccall unsafe "wlr_subcompositor_create"
-  subcompositorCreate :: Ptr Display -> IO (Ptr ())
+subcompositorCreate :: (MonadIO m) => Ptr Display -> m (Ptr ())
+subcompositorCreate a = liftIO (c_subcompositorCreate a)
+
+foreign import ccall unsafe "wlr_data_device_manager_create"
+  c_dataDeviceManagerCreate :: Ptr Display -> IO (Ptr ())
 
 -- | Creates the @wl_data_device_manager@ global, which many clients expect.
-foreign import ccall unsafe "wlr_data_device_manager_create"
-  dataDeviceManagerCreate :: Ptr Display -> IO (Ptr ())
+dataDeviceManagerCreate :: (MonadIO m) => Ptr Display -> m (Ptr ())
+dataDeviceManagerCreate a = liftIO (c_dataDeviceManagerCreate a)
+
+foreign import ccall unsafe "hswlr_surface_commit"
+  c_surfaceCommit :: Ptr Surface -> IO (Ptr Signal)
 
 -- | Emitted when a commit has been applied.
-foreign import ccall unsafe "hswlr_surface_commit"
-  surfaceCommit :: Ptr Surface -> IO (Ptr Signal)
+surfaceCommit :: (MonadIO m) => Ptr Surface -> m (Ptr Signal)
+surfaceCommit a = liftIO (c_surfaceCommit a)
+
+foreign import ccall unsafe "hswlr_surface_map"
+  c_surfaceMap :: Ptr Surface -> IO (Ptr Signal)
 
 -- | Emitted when the surface is ready to be displayed.
-foreign import ccall unsafe "hswlr_surface_map"
-  surfaceMap :: Ptr Surface -> IO (Ptr Signal)
+surfaceMap :: (MonadIO m) => Ptr Surface -> m (Ptr Signal)
+surfaceMap a = liftIO (c_surfaceMap a)
+
+foreign import ccall unsafe "hswlr_surface_unmap"
+  c_surfaceUnmap :: Ptr Surface -> IO (Ptr Signal)
 
 -- | Emitted when the surface must no longer be displayed.
-foreign import ccall unsafe "hswlr_surface_unmap"
-  surfaceUnmap :: Ptr Surface -> IO (Ptr Signal)
+surfaceUnmap :: (MonadIO m) => Ptr Surface -> m (Ptr Signal)
+surfaceUnmap a = liftIO (c_surfaceUnmap a)
+
+foreign import ccall unsafe "hswlr_surface_destroy"
+  c_surfaceDestroy :: Ptr Surface -> IO (Ptr Signal)
 
 -- | Emitted when the surface is destroyed.
-foreign import ccall unsafe "hswlr_surface_destroy"
-  surfaceDestroy :: Ptr Surface -> IO (Ptr Signal)
+surfaceDestroy :: (MonadIO m) => Ptr Surface -> m (Ptr Signal)
+surfaceDestroy a = liftIO (c_surfaceDestroy a)
 
 foreign import ccall unsafe "hswlr_surface_mapped"
   c_surfaceMapped :: Ptr Surface -> IO CInt
 
-surfaceMapped :: Ptr Surface -> IO Bool
-surfaceMapped surface = (/= 0) <$> c_surfaceMapped surface
+surfaceMapped :: (MonadIO m) => Ptr Surface -> m Bool
+surfaceMapped surface = liftIO $ (/= 0) <$> c_surfaceMapped surface
+
+foreign import ccall unsafe "hswlr_surface_send_frame_done"
+  c_surfaceSendFrameDone :: Ptr Surface -> IO ()
 
 -- | Tells the client that it may draw the next frame.
-foreign import ccall unsafe "hswlr_surface_send_frame_done"
-  surfaceSendFrameDone :: Ptr Surface -> IO ()
+surfaceSendFrameDone :: (MonadIO m) => Ptr Surface -> m ()
+surfaceSendFrameDone a = liftIO (c_surfaceSendFrameDone a)
 
 foreign import ccall unsafe "hswlr_surface_texture_size"
   c_surfaceTextureSize :: Ptr Surface -> Ptr Word32 -> Ptr Word32 -> IO CInt
 
 -- | The size in pixels of the committed buffer, if there is one.
-surfaceTextureSize :: Ptr Surface -> IO (Maybe (Int, Int))
-surfaceTextureSize surface =
+surfaceTextureSize :: (MonadIO m) => Ptr Surface -> m (Maybe (Int, Int))
+surfaceTextureSize surface = liftIO $
   alloca $ \width -> alloca $ \height -> do
     found <- c_surfaceTextureSize surface width height
     if found == 0
@@ -94,6 +119,7 @@ foreign import ccall unsafe "hswlr_surface_read_rgba"
 -- | Copies the pixels of the committed buffer as the bytes R, G, B, A, row after
 -- row, with the given stride in bytes. The memory has to hold the height of
 -- 'surfaceTextureSize' rows.
-surfaceReadRgba :: Ptr Surface -> Ptr Word8 -> Int -> IO Bool
+surfaceReadRgba :: (MonadIO m) => Ptr Surface -> Ptr Word8 -> Int -> m Bool
 surfaceReadRgba surface destination stride =
-  (/= 0) <$> c_surfaceReadRgba surface destination (fromIntegral stride)
+  liftIO $
+    (/= 0) <$> c_surfaceReadRgba surface destination (fromIntegral stride)

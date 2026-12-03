@@ -12,7 +12,7 @@
 -- > import Godot.Extension
 -- >
 -- > setup :: Setup
--- > setup ctx version = registerClass ctx (myClass ctx version)
+-- > setup version = registerClass (myClass version)
 -- >
 -- > $(exportExtension "my_extension_entry" 'setup)
 --
@@ -39,7 +39,7 @@ import Language.Haskell.TH.Syntax (ForeignSrcLang (LangC), addForeignSource)
 -- | Called once the node classes are available, with the version string of the
 -- running engine. It registers the classes of the extension and returns the
 -- action which unregisters them.
-type Setup = Context -> String -> IO (IO ())
+type Setup = String -> GodotM (GodotM ())
 
 -- | @GDEXTENSION_INITIALIZATION_SCENE@, where node classes become available
 sceneLevel :: CInt
@@ -62,8 +62,8 @@ initializeExtension setup getProcAddress libraryPtr initialization =
       when (level == sceneLevel) $
         guarded "initialize" () $ do
           ctx <- newContext api libraryPtr
-          unregister <- setup ctx version
-          writeIORef cleanup (unregister >> freeContext ctx)
+          unregister <- runGodot ctx (setup version)
+          writeIORef cleanup (runGodot ctx unregister >> freeContext ctx)
 
     deinitialize <- wrapLevelCallback $ \_userdata level ->
       when (level == sceneLevel) $

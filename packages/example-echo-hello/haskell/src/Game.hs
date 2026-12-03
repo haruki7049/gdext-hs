@@ -9,7 +9,6 @@ module Game
 where
 
 import Control.Monad (forM, forM_, void)
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (intercalate)
 import Game.Font (Cell (..))
@@ -62,18 +61,21 @@ import Godot.Classes.R
     renderingServerSingleton,
   )
 import Godot.Classes.T (tweenSetParallel, tweenTweenProperty)
-import Godot.Core (Color (..), Context, Object, Rect2 (..), Vector2 (..))
+import Godot.Core (Color (..), GodotM, Object, Rect2 (..), Vector2 (..))
 import Godot.Utility (gdPrint, gdRandfRange, gdRandomize)
 import Godot.Variant (Variant (VariantString, VariantVector2))
+import UnliftIO.IORef (IORef, newIORef, readIORef, writeIORef)
 
 -- State -----------------------------------------------------------------------
 
 -- | State of one @HelloEcho@ node.
 data Hello = Hello
   { self :: Object,
-    scene :: IORef (Maybe Scene),
-    clock :: IORef Clock
+    playing :: IORef (Maybe Playing)
   }
+
+-- | The scene, once @_ready@ has built it, and the time which has passed in it.
+data Playing = Playing Scene Clock
 
 -- | What @_ready@ builds.
 data Scene = Scene
@@ -101,145 +103,143 @@ data Clock = Clock
 
 -- | The class registered as @HelloEcho@, derived from @Node2D@. The argument is
 -- the version string of the running engine.
-helloEcho :: Context -> String -> ClassSpec Hello
-helloEcho ctx version =
+helloEcho :: String -> ClassSpec Hello
+helloEcho version =
   ClassSpec
     { className = "HelloEcho",
       parentName = "Node2D",
-      newInstance = \object -> Hello object <$> newIORef Nothing <*> newIORef (Clock 0 0),
+      newInstance = \object -> Hello object <$> newIORef Nothing,
       virtuals =
-        [ Virtual "_ready" $ \hello _ -> ready ctx version hello,
+        [ Virtual "_ready" $ \hello _ -> ready version hello,
           Virtual "_process" $ \hello arguments -> do
             delta <- peekDouble arguments
-            process ctx hello delta,
-          Virtual "_draw" $ \hello _ -> draw ctx hello
+            process hello delta,
+          Virtual "_draw" $ \hello _ -> draw hello
         ]
     }
 
 -- Virtual methods -------------------------------------------------------------
 
-ready :: Context -> String -> Hello -> IO ()
-ready ctx version hello = do
-  gdRandomize ctx
-  displayServer <- displayServerSingleton ctx
+ready :: String -> Hello -> GodotM ()
+ready version hello = do
+  gdRandomize
+  displayServer <- displayServerSingleton
   -- The window 0 is the main one.
-  displayServerWindowSetTitle ctx displayServer "echo-hello: Hello from Haskell" 0
-  renderingServer <- renderingServerSingleton ctx
-  renderingServerSetDefaultClearColor ctx renderingServer backgroundColor
+  displayServerWindowSetTitle displayServer "echo-hello: Hello from Haskell" 0
+  renderingServer <- renderingServerSingleton
+  renderingServerSetDefaultClearColor renderingServer backgroundColor
 
-  Rect2 _ size@(Vector2 width _) <- canvasItemGetViewportRect ctx (self hello)
+  Rect2 _ size@(Vector2 width _) <- canvasItemGetViewportRect (self hello)
 
-  heading <- addLabel ctx hello "Hello, Godot! (from Haskell)" 48 headingColor
-  placeControl ctx heading (headingRect size)
-  controlSetPivotOffset ctx heading (Vector2 (width / 2) 36)
+  heading <- addLabel hello "Hello, Godot! (from Haskell)" 48 headingColor
+  placeControl heading (headingRect size)
+  controlSetPivotOffset heading (Vector2 (width / 2) 36)
 
   let (side, placements) = layoutWord size word
   built <- forM (zip [0 ..] placements) $ \(index, placement) -> do
-    node <- newBlock ctx side
-    nodeSetName ctx node (blockName index)
-    start <- randomPoint ctx size
-    node2DSetPosition ctx node start
-    addChild ctx (self hello) node
+    node <- newBlock side
+    nodeSetName node (blockName index)
+    start <- randomPoint size
+    node2DSetPosition node start
+    addChild (self hello) node
     pure (Block node placement)
 
-  assemble ctx (self hello) built
+  assemble (self hello) built
 
-  os <- osSingleton ctx
-  osName <- osGetName ctx os
-  cpus <- osGetProcessorCount ctx os
-  display <- displayServerGetName ctx displayServer
+  os <- osSingleton
+  osName <- osGetName os
+  cpus <- osGetProcessorCount os
+  display <- displayServerGetName displayServer
   let details = describe version osName cpus display (length built)
-  footer <- addLabel ctx hello (footerText details) 18 footerColor
-  placeControl ctx footer (footerRect size)
+  footer <- addLabel hello (footerText details) 18 footerColor
+  placeControl footer (footerRect size)
 
-  children <- nodeGetChildCount ctx (self hello) False
-  say ctx (readyMessage children)
-  mapM_ (say ctx) details
+  children <- nodeGetChildCount (self hello) False
+  say (readyMessage children)
+  mapM_ say details
 
-  writeIORef (scene hello) (Just (Scene size side built heading))
+  writeIORef (playing hello) (Just (Playing (Scene size side built heading) (Clock 0 0)))
 
-process :: Context -> Hello -> Double -> IO ()
-process ctx hello delta = do
-  built <- readIORef (scene hello)
-  forM_ built $ \current -> do
-    (next, due) <- tick delta <$> readIORef (clock hello)
-    let now = elapsed next
+process :: Hello -> Double -> GodotM ()
+process hello delta = do
+  state <- readIORef (playing hello)
+  forM_ state $ \(Playing current clock) -> do
+    let (next, due) = tick delta clock
+        now = elapsed next
 
     forM_ (blocks current) $ \block ->
-      applyPose ctx (blockNode block) (blockPose now (column (blockPlacement block)))
+      applyPose (blockNode block) (blockPose now (column (blockPlacement block)))
 
     let (titleScale, titleColor) = titlePulse now
-    controlSetScale ctx (title current) titleScale
-    canvasItemSetModulate ctx (title current) titleColor
+    controlSetScale (title current) titleScale
+    canvasItemSetModulate (title current) titleColor
 
     forM_ due $ \number -> do
-      engine <- engineSingleton ctx
-      fps <- engineGetFramesPerSecond ctx engine
-      say ctx (echoMessage number fps)
+      engine <- engineSingleton
+      fps <- engineGetFramesPerSecond engine
+      say (echoMessage number fps)
 
-    writeIORef (clock hello) next
-    canvasItemQueueRedraw ctx (self hello)
+    writeIORef (playing hello) (Just (Playing current next))
+    canvasItemQueueRedraw (self hello)
 
 -- | Draws behind the children.
-draw :: Context -> Hello -> IO ()
-draw ctx hello = do
-  built <- readIORef (scene hello)
-  forM_ built $ \current -> do
-    now <- elapsed <$> readIORef (clock hello)
-    mapM_ (render ctx (self hello)) (scenery now current)
+draw :: Hello -> GodotM ()
+draw hello = do
+  state <- readIORef (playing hello)
+  forM_ state $ \(Playing current clock) ->
+    mapM_ (render (self hello)) (scenery (elapsed clock) current)
 
 -- Calls into the engine -------------------------------------------------------
 
 -- | Prints a line to the terminal and to the output panel of the editor.
-say :: Context -> String -> IO ()
-say ctx text = gdPrint ctx (VariantString text) []
+say :: String -> GodotM ()
+say text = gdPrint (VariantString text) []
 
-addChild :: Context -> Object -> Object -> IO ()
-addChild ctx parent child =
+addChild :: Object -> Object -> GodotM ()
+addChild parent child =
   -- Without a readable name, and not as an internal node
-  nodeAddChild ctx parent child False 0
+  nodeAddChild parent child False 0
 
 -- | A centered label, added to the node.
-addLabel :: Context -> Hello -> String -> Int64 -> Color -> IO Object
-addLabel ctx hello text fontSize color = do
-  label <- newLabel ctx
-  labelSetText ctx label text
-  controlAddThemeFontSizeOverride ctx label "font_size" fontSize
-  controlAddThemeColorOverride ctx label "font_color" color
+addLabel :: Hello -> String -> Int64 -> Color -> GodotM Object
+addLabel hello text fontSize color = do
+  label <- newLabel
+  labelSetText label text
+  controlAddThemeFontSizeOverride label "font_size" fontSize
+  controlAddThemeColorOverride label "font_color" color
   -- HORIZONTAL_ALIGNMENT_CENTER
-  labelSetHorizontalAlignment ctx label 1
-  addChild ctx (self hello) label
+  labelSetHorizontalAlignment label 1
+  addChild (self hello) label
   pure label
 
-placeControl :: Context -> Object -> Rect2 -> IO ()
-placeControl ctx control (Rect2 position size) = do
+placeControl :: Object -> Rect2 -> GodotM ()
+placeControl control (Rect2 position size) = do
   -- Neither call keeps the offsets of the anchors.
-  controlSetPosition ctx control position False
-  controlSetSize ctx control size False
+  controlSetPosition control position False
+  controlSetSize control size False
 
 -- | A square polygon centered on its own position.
-newBlock :: Context -> Float -> IO Object
-newBlock ctx side = do
-  node <- newPolygon2D ctx
-  points <- packedVector2ArrayNew ctx
-  mapM_ (packedVector2ArrayPushBack ctx points) (blockOutline side)
-  polygon2DSetPolygon ctx node points
-  polygon2DSetAntialiased ctx node True
+newBlock :: Float -> GodotM Object
+newBlock side = do
+  node <- newPolygon2D
+  points <- packedVector2ArrayNew
+  mapM_ (packedVector2ArrayPushBack points) (blockOutline side)
+  polygon2DSetPolygon node points
+  polygon2DSetAntialiased node True
   pure node
 
 -- | Moves every block to its place in the word with a tween bound to the node.
-assemble :: Context -> Object -> [Block] -> IO ()
-assemble ctx node built = do
-  tween <- nodeCreateTween ctx node
+assemble :: Object -> [Block] -> GodotM ()
+assemble node built = do
+  tween <- nodeCreateTween node
   -- All tweeners run at the same time.
-  _ <- tweenSetParallel ctx tween True
+  _ <- tweenSetParallel tween True
   forM_ built $ \block -> do
     let placement = blockPlacement block
-    tweenPosition ctx tween (blockNode block) (home placement) 1.4 (assemblyDelay placement)
+    tweenPosition tween (blockNode block) (home placement) 1.4 (assemblyDelay placement)
 
 -- | Moves a @Node2D@ to the target, overshooting a little before it settles.
 tweenPosition ::
-  Context ->
   -- | The tween
   Object ->
   -- | The node to move
@@ -249,43 +249,43 @@ tweenPosition ::
   Double ->
   -- | Delay in seconds
   Double ->
-  IO ()
-tweenPosition ctx tween node target duration delay = do
+  GodotM ()
+tweenPosition tween node target duration delay = do
   tweener <-
-    tweenTweenProperty ctx tween node "position" (VariantVector2 target) duration
+    tweenTweenProperty tween node "position" (VariantVector2 target) duration
   -- TRANS_BACK and EASE_OUT. Each setter returns the tweener again.
-  _ <- propertyTweenerSetTrans ctx tweener 10
-  _ <- propertyTweenerSetEase ctx tweener 1
-  void (propertyTweenerSetDelay ctx tweener delay)
+  _ <- propertyTweenerSetTrans tweener 10
+  _ <- propertyTweenerSetEase tweener 1
+  void (propertyTweenerSetDelay tweener delay)
 
-randomPoint :: Context -> Vector2 -> IO Vector2
-randomPoint ctx (Vector2 width height) = do
-  x <- gdRandfRange ctx 0 (realToFrac width)
-  y <- gdRandfRange ctx 0 (realToFrac height)
+randomPoint :: Vector2 -> GodotM Vector2
+randomPoint (Vector2 width height) = do
+  x <- gdRandfRange 0 (realToFrac width)
+  y <- gdRandfRange 0 (realToFrac height)
   pure (Vector2 (realToFrac x) (realToFrac y))
 
-applyPose :: Context -> Object -> Pose -> IO ()
-applyPose ctx node pose = do
-  polygon2DSetColor ctx node (poseColor pose)
-  node2DSetScale ctx node (Vector2 (poseScale pose) (poseScale pose))
-  node2DSetRotation ctx node (poseRotation pose)
+applyPose :: Object -> Pose -> GodotM ()
+applyPose node pose = do
+  polygon2DSetColor node (poseColor pose)
+  node2DSetScale node (Vector2 (poseScale pose) (poseScale pose))
+  node2DSetRotation node (poseRotation pose)
 
 -- | Draws one shape. Only valid while the item is being drawn (@_draw@).
-render :: Context -> Object -> Shape -> IO ()
-render ctx item shape =
+render :: Object -> Shape -> GodotM ()
+render item shape =
   case shape of
     -- An antialiased full circle of 96 points
     Ring center radius color ->
-      canvasItemDrawArc ctx item center radius 0 (2 * pi) 96 color 3 True
+      canvasItemDrawArc item center radius 0 (2 * pi) 96 color 3 True
     -- Filled, with the default width, not antialiased
     Square area color ->
-      canvasItemDrawRect ctx item area color True (-1) False
+      canvasItemDrawRect item area color True (-1) False
     -- Antialiased
     Segment from to color ->
-      canvasItemDrawLine ctx item from to color 2 True
+      canvasItemDrawLine item from to color 2 True
     -- Filled and antialiased, with the default width
     Dot center color ->
-      canvasItemDrawCircle ctx item center 4 color True (-1) True
+      canvasItemDrawCircle item center 4 color True (-1) True
 
 -- Layout and texts ------------------------------------------------------------
 

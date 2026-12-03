@@ -24,6 +24,10 @@ protocols) is not bound yet.
 
 ## Using it
 
+Every function works in any `MonadIO`, such as `IO` or the `GodotM` of `gdext`.
+A listener runs in the monad of the caller of `listen`, which has to be a
+`MonadUnliftIO`.
+
 ```haskell
 display <- displayCreate
 renderer <- pixmanRendererCreate

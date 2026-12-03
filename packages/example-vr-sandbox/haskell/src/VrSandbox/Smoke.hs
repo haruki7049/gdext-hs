@@ -6,6 +6,7 @@ module VrSandbox.Smoke
   ( Pose (..),
     left,
     right,
+    fingertips,
     leftBall,
     rightBall,
     carryFrame,
@@ -22,6 +23,12 @@ data Pose = Pose
   { posePosition :: Vector3,
     poseClosed :: Bool
   }
+
+-- | Where the tips of thumb and index finger of a scripted bare hand are
+fingertips :: Pose -> (Vector3, Vector3)
+fingertips (Pose (Vector3 x y z) isClosed) = (Vector3 (x - half) y z, Vector3 (x + half) y z)
+  where
+    half = if isClosed then 0.005 else 0.05
 
 -- | The balls which the hands throw, by their position in the row
 leftBall, rightBall :: Int

@@ -121,6 +121,7 @@ Ship every file in `dist-game/` together, and start the game with
 | `haskell/src/VrSandbox.hs` | The `VrSandbox` node: the scene, OpenXR, the trackers and the balls |
 | `haskell/src/VrSandbox/Hand.hs` | Controllers and bare hands: which one counts, and when it is closed |
 | `haskell/src/VrSandbox/Grab.hs` | Grabbing, carrying and the velocity of a throw |
+| `haskell/src/VrSandbox/Judge.hs` | What the smoke test sees of the balls, and its verdict |
 | `haskell/src/VrSandbox/Smoke.hs` | The script of the smoke test |
 | `haskell/plugin/Extension.hs` | Entry point: the classes to register |
 | `haskell/test/` | Unit tests |

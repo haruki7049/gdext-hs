@@ -10,6 +10,7 @@ module Wlroots.Render
   )
 where
 
+import Control.Monad.IO.Class (MonadIO (..))
 import Foreign.C.Types (CBool (..))
 import Foreign.Ptr (Ptr)
 import Wlroots.Wayland (Display)
@@ -17,18 +18,24 @@ import Wlroots.Wayland (Display)
 -- | @struct wlr_renderer@
 data Renderer
 
--- | A renderer which draws with the CPU, so that no GPU is needed.
 foreign import ccall unsafe "hswlr_pixman_renderer_create"
-  pixmanRendererCreate :: IO (Ptr Renderer)
+  c_pixmanRendererCreate :: IO (Ptr Renderer)
+
+-- | A renderer which draws with the CPU, so that no GPU is needed.
+pixmanRendererCreate :: (MonadIO m) => m (Ptr Renderer)
+pixmanRendererCreate = liftIO c_pixmanRendererCreate
 
 foreign import ccall unsafe "wlr_renderer_init_wl_display"
   c_rendererInitWlDisplay :: Ptr Renderer -> Ptr Display -> IO CBool
 
 -- | Makes the globals which the renderer supports, such as @wl_shm@, available
 -- to the clients of the display.
-rendererInitWlDisplay :: Ptr Renderer -> Ptr Display -> IO Bool
-rendererInitWlDisplay renderer display = (/= 0) <$> c_rendererInitWlDisplay renderer display
+rendererInitWlDisplay :: (MonadIO m) => Ptr Renderer -> Ptr Display -> m Bool
+rendererInitWlDisplay renderer display = liftIO $ (/= 0) <$> c_rendererInitWlDisplay renderer display
+
+foreign import ccall safe "wlr_renderer_destroy"
+  c_rendererDestroy :: Ptr Renderer -> IO ()
 
 -- | Destroy it after the display.
-foreign import ccall safe "wlr_renderer_destroy"
-  rendererDestroy :: Ptr Renderer -> IO ()
+rendererDestroy :: (MonadIO m) => Ptr Renderer -> m ()
+rendererDestroy a = liftIO (c_rendererDestroy a)

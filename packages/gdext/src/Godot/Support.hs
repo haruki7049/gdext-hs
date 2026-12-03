@@ -220,7 +220,7 @@ constructedNodePath ctx = constructedText ctx typeNodePath (peekAsString ctx 3)
 
 resultOpaque :: (Opaque a) => Context -> Invocation -> IO a
 resultOpaque ctx invoke = do
-  value <- newOpaque ctx
+  value <- runGodot ctx newOpaque
   withHandle (opaqueHandle value) invoke
   pure value
 
@@ -240,7 +240,7 @@ resultObject ctx invoke = resultPointer invoke >>= retainObject ctx
 -- | An object which comes with a reference, as methods return the @RefCounted@
 -- classes.
 resultOwned :: Context -> Invocation -> IO Object
-resultOwned ctx invoke = resultPointer invoke >>= adoptReference ctx
+resultOwned ctx invoke = resultPointer invoke >>= runGodot ctx . adoptReference
 
 -- | An object of a class which is not @RefCounted@.
 resultBorrowed :: Invocation -> IO Object

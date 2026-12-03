@@ -14,6 +14,7 @@ module Compositor.Vulkan
   )
 where
 
+import Control.Monad.IO.Class (MonadIO (..))
 import Data.Word (Word32, Word64, Word8)
 import Foreign.C.Types (CInt (..))
 import Foreign.Marshal.Alloc (alloca)
@@ -38,26 +39,32 @@ foreign import ccall unsafe "gdvk_init"
 
 -- | Takes over the device of Godot, given the handles of its instance, physical
 -- device and device. Returns the reason if it fails.
-initVulkan :: Ptr () -> Ptr () -> Ptr () -> IO (Maybe Int)
-initVulkan instance_ physical device = do
+initVulkan :: (MonadIO m) => Ptr () -> Ptr () -> Ptr () -> m (Maybe Int)
+initVulkan instance_ physical device = liftIO $ do
   code <- c_init instance_ physical device
   pure (if code == 0 then Nothing else Just (fromIntegral code))
 
--- | The number of the DRM device which the GPU is on, 0 if it is not on one.
 foreign import ccall unsafe "gdvk_render_node"
-  renderNode :: IO Word64
+  c_renderNode :: IO Word64
+
+-- | The number of the DRM device which the GPU is on, 0 if it is not on one.
+renderNode :: (MonadIO m) => m Word64
+renderNode = liftIO c_renderNode
+
+foreign import ccall safe "gdvk_wait_idle"
+  c_waitIdle :: IO ()
 
 -- | Waits for the GPU to finish what it has been given.
-foreign import ccall safe "gdvk_wait_idle"
-  waitIdle :: IO ()
+waitIdle :: (MonadIO m) => m ()
+waitIdle = liftIO c_waitIdle
 
 foreign import ccall unsafe "gdvk_host_image"
   c_hostImage :: Word32 -> Word32 -> Ptr Word64 -> Ptr Word64 -> Ptr (Ptr Word8) -> Ptr Word32 -> IO CInt
 
 -- | An image of the given size, with the memory mapped for good. Left is the
 -- reason it could not be made.
-newHostImage :: Int -> Int -> IO (Either Int Image)
-newHostImage width height =
+newHostImage :: (MonadIO m) => Int -> Int -> m (Either Int Image)
+newHostImage width height = liftIO $
   alloca $ \image -> alloca $ \memory -> alloca $ \pixels -> alloca $ \pitch -> do
     code <- c_hostImage (fromIntegral width) (fromIntegral height) image memory pixels pitch
     if code /= 0
@@ -74,8 +81,8 @@ foreign import ccall unsafe "gdvk_import_dmabuf"
 
 -- | Imports a DMA-BUF of the linear layout, given its file descriptor, the size,
 -- the stride in bytes and the offset. The descriptor is duplicated.
-importDmabuf :: Int -> Int -> Int -> Int -> Int -> IO (Either Int Image)
-importDmabuf fd width height stride offset =
+importDmabuf :: (MonadIO m) => Int -> Int -> Int -> Int -> Int -> m (Either Int Image)
+importDmabuf fd width height stride offset = liftIO $
   alloca $ \image -> alloca $ \memory -> alloca $ \allocated -> do
     code <-
       c_importDmabuf
@@ -99,15 +106,15 @@ foreign import ccall unsafe "gdvk_destroy"
   c_destroy :: Word64 -> Word64 -> IO ()
 
 -- | Frees the image. The GPU must be done with it.
-destroyImage :: Image -> IO ()
-destroyImage image = c_destroy (imageHandle image) (imageMemory image)
+destroyImage :: (MonadIO m) => Image -> m ()
+destroyImage image = liftIO $ c_destroy (imageHandle image) (imageMemory image)
 
 foreign import ccall unsafe "gdvk_probe_dmabuf"
   c_probeDmabuf :: IO CInt
 
 -- | Whether this GPU takes a DMA-BUF as an image: a buffer is exported on the
 -- device of Godot and imported again. Left is the reason if it does not.
-probeDmabuf :: IO (Either Int ())
-probeDmabuf = do
+probeDmabuf :: (MonadIO m) => m (Either Int ())
+probeDmabuf = liftIO $ do
   code <- c_probeDmabuf
   pure (if code == 0 then Right () else Left (fromIntegral code))

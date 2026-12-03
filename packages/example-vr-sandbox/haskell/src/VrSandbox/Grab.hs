@@ -4,6 +4,7 @@ module VrSandbox.Grab
     Grab,
     newGrab,
     held,
+    heldElsewhere,
     Effect (..),
     step,
     grabRadius,
@@ -31,6 +32,10 @@ data Grab = Grab
 
 newGrab :: Grab
 newGrab = Grab False Nothing Nothing []
+
+-- | The balls which the hands other than the one with the number hold
+heldElsewhere :: Int -> [Grab] -> [BallId]
+heldElsewhere own grabs = [ball | (number, grab) <- zip [0 ..] grabs, number /= own, Just ball <- [held grab]]
 
 -- | What has to happen to the balls.
 data Effect

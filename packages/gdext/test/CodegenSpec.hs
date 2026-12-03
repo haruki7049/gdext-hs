@@ -148,7 +148,7 @@ spec = do
     it "renders a method with the number of its type and its hash" $
       moduleOf 'V'
         `shouldSatisfy` isInfixOf
-          "vector2Length :: Context -> Vector2 -> IO Double\nvector2Length ctx self =\n  S.resultStorable (S.method ctx 5 \"length\" 11 (Just (C.argStorable self)) [])"
+          "vector2Length :: Vector2 -> GodotM Double\nvector2Length self =\n  C.withContext $ \\ctx -> S.resultStorable (S.method ctx 5 \"length\" 11 (Just (C.argStorable self)) [])"
 
     it "passes every argument of a variadic method as a Variant" $
       moduleOf 'A'
@@ -157,16 +157,16 @@ spec = do
     it "constructs into an uninitialized destination" $
       moduleOf 'A'
         `shouldSatisfy` isInfixOf
-          "arrayNew ctx =\n  S.constructedOpaque ctx (S.constructor ctx 28 0 [])"
+          "arrayNew =\n  C.withContext $ \\ctx -> S.constructedOpaque ctx (S.constructor ctx 28 0 [])"
 
     it "treats the operand Variant as nil" $
       moduleOf 'V'
         `shouldSatisfy` isInfixOf
-          "vector2OpEqNil ctx self =\n  S.resultBool (S.operator ctx 0 5 0 (C.argStorable self) (Just S.nilArg))"
+          "vector2OpEqNil self =\n  C.withContext $ \\ctx -> S.resultBool (S.operator ctx 0 5 0 (C.argStorable self) (Just S.nilArg))"
 
     it "generates only the operators with another kind of operand for primitive types" $ do
       moduleOf 'I'
-        `shouldSatisfy` isInfixOf "intOpEqVector2 :: Context -> Int64 -> Vector2 -> IO Bool"
+        `shouldSatisfy` isInfixOf "intOpEqVector2 :: Int64 -> Vector2 -> GodotM Bool"
       mapM_
         (\unwanted -> moduleOf 'I' `shouldSatisfy` (not . isInfixOf unwanted))
         ["intOpEqInt", "intOpEqNil", "intOpNeg", "intNew"]
@@ -174,10 +174,10 @@ spec = do
     it "copies a value which is changed, and changes an opaque one in place" $ do
       moduleOf 'V'
         `shouldSatisfy` isInfixOf
-          "vector2SetIndexed :: Context -> Vector2 -> Int64 -> Double -> IO Vector2"
+          "vector2SetIndexed :: Vector2 -> Int64 -> Double -> GodotM Vector2"
       moduleOf 'A'
         `shouldSatisfy` isInfixOf
-          "arraySetIndexed :: Context -> GArray -> Int64 -> Int64 -> IO ()"
+          "arraySetIndexed :: GArray -> Int64 -> Int64 -> GodotM ()"
 
     it "rejects two functions with the same name" $
       renderBuiltins functions {apiBuiltins = apiBuiltins functions ++ apiBuiltins functions}
@@ -188,9 +188,9 @@ spec = do
       length (either error id (renderClasses engine)) `shouldBe` 26
 
     it "constructs a class according to its reference counting" $ do
-      classModule 'N' `shouldSatisfy` isInfixOf "newNode ctx =\n  C.constructObject ctx \"Node\""
+      classModule 'N' `shouldSatisfy` isInfixOf "newNode =\n  C.constructObject \"Node\""
       classModule 'R'
-        `shouldSatisfy` isInfixOf "newResource ctx =\n  C.newRefCounted ctx \"Resource\""
+        `shouldSatisfy` isInfixOf "newResource =\n  C.newRefCounted \"Resource\""
       classModule 'S' `shouldSatisfy` (not . isInfixOf "newSceneTree")
 
     it "receives an object according to what is known about its class" $ do
@@ -201,7 +201,7 @@ spec = do
 
     it "calls a static method without self, and passes enums, pointers and typed arrays" $ do
       classModule 'N'
-        `shouldSatisfy` isInfixOf "nodeMake :: Context -> Int64 -> Ptr () -> GArray -> IO Object"
+        `shouldSatisfy` isInfixOf "nodeMake :: Int64 -> Ptr () -> GArray -> GodotM Object"
       classModule 'N' `shouldSatisfy` isInfixOf "\"make\" 2 Nothing"
 
     it "leaves out the methods with a variable number of arguments" $
@@ -209,7 +209,7 @@ spec = do
 
     it "renders an accessor for a singleton" $
       classModule 'S'
-        `shouldSatisfy` isInfixOf "sceneTreeSingleton ctx =\n  C.singletonObject ctx \"SceneTree\""
+        `shouldSatisfy` isInfixOf "sceneTreeSingleton =\n  C.singletonObject \"SceneTree\""
 
     it "rejects two functions with the same name" $
       renderClasses engine {apiClasses = apiClasses engine ++ apiClasses engine}
@@ -218,7 +218,7 @@ spec = do
   describe "renderUtility" $ do
     it "prefixes the names" $
       either error id (renderUtility engine)
-        `shouldSatisfy` isInfixOf "gdSin :: Context -> Double -> IO Double"
+        `shouldSatisfy` isInfixOf "gdSin :: Double -> GodotM Double"
 
     it "does not wrap the fixed arguments of a variadic function which are Variants" $
       either error id (renderUtility engine)

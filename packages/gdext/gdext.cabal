@@ -153,6 +153,7 @@ library
     , base
     , containers
     , template-haskell
+    , unliftio-core
 
   default-language: Haskell2010
 
@@ -164,6 +165,7 @@ test-suite tests
     Codegen
     CodegenSpec
     HandleSpec
+    MonadSpec
     Paths_gdext
 
   autogen-modules:  Paths_gdext
