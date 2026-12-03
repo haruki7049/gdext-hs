@@ -231,6 +231,9 @@ spec = do
       of' 'R' `shouldSatisfy` isInfixOf "data RigidBody3DFreezeMode\n  = RigidBody3DFreezeModeStatic\n  | RigidBody3DFreezeModeKinematic\n  | RigidBody3DFreezeModeUnrecognized !Int64"
       of' 'R' `shouldSatisfy` isInfixOf "    _ -> RigidBody3DFreezeModeUnrecognized number"
 
+    it "orders the values by their numbers" $
+      of' 'R' `shouldSatisfy` isInfixOf "instance Ord RigidBody3DFreezeMode where\n  compare = comparing E.toRaw"
+
     it "does not export that constructor" $
       of' 'R' `shouldSatisfy` isInfixOf "  ( RigidBody3DFreezeMode (RigidBody3DFreezeModeStatic, RigidBody3DFreezeModeKinematic)\n  )"
 

@@ -1,8 +1,8 @@
 -- | Turns the raw events of the keyboard and of the gamepad into what the
 -- player means: the actions of the game, pressed and released.
 --
--- It knows nothing of Godot. The numbers are those of Godot: @Key@ for the
--- keys (physical keycodes), @JoyButton@ and @JoyAxis@ for the gamepad.
+-- It does not call the engine. Keys (physical keycodes), buttons and axes are
+-- the enumerations of Godot.
 module Tetris.Input
   ( Raw (..),
     Action (..),
@@ -17,10 +17,11 @@ module Tetris.Input
   )
 where
 
-import Data.Int (Int64)
 import Data.List (nub)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
+import Godot.Enums.J (JoyAxis (..), JoyButton (..))
+import Godot.Enums.K (Key (..))
 
 -- | What the player can do.
 data Action
@@ -40,21 +41,21 @@ data Action
 -- | An event of a device.
 data Raw
   = -- | Physical keycode, pressed, and whether it is a repeat of the system
-    RawKey Int64 Bool Bool
+    RawKey Key Bool Bool
   | -- | Button, pressed
-    RawButton Int64 Bool
+    RawButton JoyButton Bool
   | -- | Axis and value, from -1 to 1
-    RawAxis Int64 Double
+    RawAxis JoyAxis Double
   deriving (Eq, Show)
 
 -- | What holds an action down. An action stays down while any source holds it.
-data Source = FromKey Int64 | FromButton Int64 | FromAxis Int64
+data Source = FromKey Key | FromButton JoyButton | FromAxis JoyAxis
   deriving (Eq, Ord, Show)
 
 data Tracker = Tracker
   { sources :: Map.Map Action (Set.Set Source),
     -- | The direction of every axis which is pushed: -1 or 1
-    axes :: Map.Map Int64 Int
+    axes :: Map.Map JoyAxis Int
   }
   deriving (Eq, Show)
 
@@ -64,35 +65,35 @@ newTracker = Tracker Map.empty Map.empty
 -- Mappings --------------------------------------------------------------------
 
 -- | The action of a physical keycode.
-keyAction :: Int64 -> [Action]
+keyAction :: Key -> [Action]
 keyAction key = case key of
-  4194319 -> [ActLeft] -- Left
-  4194321 -> [ActRight] -- Right
-  4194322 -> [ActSoftDrop] -- Down
-  32 -> [ActHardDrop] -- Space
-  90 -> [ActRotateCCW] -- Z
-  88 -> [ActRotateCW] -- X
-  4194320 -> [ActRotateCW] -- Up
-  67 -> [ActHold] -- C
-  4194325 -> [ActHold] -- Shift
-  4194305 -> [ActPause] -- Escape
-  80 -> [ActPause] -- P
-  4194309 -> [ActRestart] -- Enter
-  4194310 -> [ActRestart] -- Enter of the keypad
+  KeyLeft -> [ActLeft]
+  KeyRight -> [ActRight]
+  KeyDown -> [ActSoftDrop]
+  KeySpace -> [ActHardDrop]
+  KeyZ -> [ActRotateCCW]
+  KeyX -> [ActRotateCW]
+  KeyUp -> [ActRotateCW]
+  KeyC -> [ActHold]
+  KeyShift -> [ActHold]
+  KeyEscape -> [ActPause]
+  KeyP -> [ActPause]
+  KeyEnter -> [ActRestart]
+  KeyKpEnter -> [ActRestart]
   _ -> []
 
--- | The action of a button of the gamepad (the numbers of @JoyButton@).
-buttonActions :: Int64 -> [Action]
+-- | The action of a button of the gamepad.
+buttonActions :: JoyButton -> [Action]
 buttonActions button = case button of
-  0 -> [ActRotateCW] -- A, the bottom button
-  1 -> [ActRotateCCW] -- B, the right button
-  6 -> [ActPause] -- Start
-  9 -> [ActHold] -- Left shoulder
-  10 -> [ActHold] -- Right shoulder
-  11 -> [ActHardDrop] -- Pad up
-  12 -> [ActSoftDrop] -- Pad down
-  13 -> [ActLeft] -- Pad left
-  14 -> [ActRight] -- Pad right
+  JoyButtonA -> [ActRotateCW]
+  JoyButtonB -> [ActRotateCCW]
+  JoyButtonStart -> [ActPause]
+  JoyButtonLeftShoulder -> [ActHold]
+  JoyButtonRightShoulder -> [ActHold]
+  JoyButtonDpadUp -> [ActHardDrop]
+  JoyButtonDpadDown -> [ActSoftDrop]
+  JoyButtonDpadLeft -> [ActLeft]
+  JoyButtonDpadRight -> [ActRight]
   _ -> []
 
 -- | The stick pushed this far is a press, and it is let go below the lower one.
@@ -103,10 +104,10 @@ releaseThreshold = 0.35
 
 -- | The action of an axis pushed in a direction: the left stick moves the piece
 -- sideways and down. Pushing it up does nothing, as it is easy to do by mistake.
-axisDirection :: Int64 -> Int -> [Action]
-axisDirection 0 (-1) = [ActLeft]
-axisDirection 0 1 = [ActRight]
-axisDirection 1 1 = [ActSoftDrop]
+axisDirection :: JoyAxis -> Int -> [Action]
+axisDirection JoyAxisLeftX (-1) = [ActLeft]
+axisDirection JoyAxisLeftX 1 = [ActRight]
+axisDirection JoyAxisLeftY 1 = [ActSoftDrop]
 axisDirection _ _ = []
 
 -- | The direction of an axis after its value changed, given the direction

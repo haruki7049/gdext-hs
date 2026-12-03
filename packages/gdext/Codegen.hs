@@ -1228,6 +1228,10 @@ renderEnum e =
     "  = " ++ intercalate "\n  | " (map fst constructors ++ [unrecognized e ++ " !Int64"]),
     "  deriving (Eq, Show)",
     "",
+    "-- | By number",
+    "instance Ord " ++ name ++ " where",
+    "  compare = comparing E.toRaw",
+    "",
     "instance E.EngineEnum " ++ name ++ " where",
     "  toRaw value = case value of"
   ]
@@ -1288,6 +1292,7 @@ renderEnums api = do
                     "where",
                     "",
                     "import Data.Int (Int64)",
+                    "import Data.Ord (comparing)",
                     "import qualified Godot.Enumeration as E",
                     ""
                   ]

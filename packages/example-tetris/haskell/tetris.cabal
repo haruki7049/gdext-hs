@@ -63,6 +63,7 @@ test-suite tests
   build-depends:
     , base
     , containers
+    , gdext
     , hspec
     , tetris
 

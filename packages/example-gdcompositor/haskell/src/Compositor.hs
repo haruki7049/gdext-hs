@@ -25,7 +25,6 @@ import Compositor.Visibility (Rect (..), seen)
 import Compositor.Vulkan (initVulkan, probeDmabuf, renderNode)
 import Control.Monad (forM, forM_, join, unless, when)
 import Data.Either (isRight)
-import Data.Int (Int64)
 import Data.List (find, partition)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Word (Word32, Word8)
@@ -66,7 +65,8 @@ import Godot.Classes.S
   )
 import Godot.Classes.T (newTexture2DRD, texture2DRDSetTextureRdRid)
 import Godot.Core (GodotM, MonadIO (..), Object (..), RID (..), Rect2 (..), Vector2 (..), borrowedObject)
-import Godot.Enumeration (toRaw)
+import Godot.Enums.K (Key)
+import Godot.Enums.M (MouseButton)
 import Godot.Enums.N (NodeInternalMode (..))
 import Godot.Enums.R (RenderingDeviceDriverResource (..))
 import Godot.Utility (gdPrint)
@@ -627,13 +627,13 @@ input arguments w = do
           position <- inputEventMouseGetPosition event
           index <- inputEventMouseButtonGetButtonIndex event
           pressed <- inputEventIsPressed event
-          pointerButton w time position (toRaw index) pressed
+          pointerButton w time position index pressed
         else when key $ do
           code <- inputEventKeyGetPhysicalKeycode event
           pressed <- inputEventIsPressed event
           echo <- inputEventIsEcho event
           -- The client repeats keys by itself
-          unless echo $ keyPressed w time (toRaw code) pressed
+          unless echo $ keyPressed w time code pressed
   -- What the clients are to hear of this goes out now, not with the next frame
   displayFlushClients (display w)
 
@@ -654,7 +654,7 @@ pointerMoved w time position = do
     (Left', _) -> pointerClearFocus (seat w)
     _ -> pure ()
 
-pointerButton :: World -> Word32 -> Vector2 -> Int64 -> Bool -> GodotM ()
+pointerButton :: World -> Word32 -> Vector2 -> MouseButton -> Bool -> GodotM ()
 pointerButton w time position index pressed = do
   pointerMoved w time position
   found <- windowAt w position
@@ -670,7 +670,7 @@ pointerButton w time position index pressed = do
         pointerNotifyButton (seat w) time code pressed
         pointerNotifyFrame (seat w)
 
-keyPressed :: World -> Word32 -> Int64 -> Bool -> GodotM ()
+keyPressed :: World -> Word32 -> Key -> Bool -> GodotM ()
 keyPressed w time code pressed = do
   focus <- focused <$> readState w
   when (isJust focus) $

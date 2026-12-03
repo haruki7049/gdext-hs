@@ -5,64 +5,104 @@ module Compositor.Keymap
   )
 where
 
-import Data.Int (Int64)
 import qualified Data.Map.Strict as Map
 import Data.Word (Word32)
+import Godot.Enums.K (Key (..))
+import Godot.Enums.M (MouseButton (..))
 
--- | The Linux code (@KEY_*@ of @linux/input-event-codes.h@) of the physical key
--- with the given Godot @Key@ value.
-evdevKey :: Int64 -> Maybe Word32
+-- | The Linux code (@KEY_*@ of @linux/input-event-codes.h@) of a physical key
+-- of Godot.
+evdevKey :: Key -> Maybe Word32
 evdevKey key = Map.lookup key keys
 
-keys :: Map.Map Int64 Word32
+keys :: Map.Map Key Word32
 keys =
-  Map.fromList $
-    -- KEY_A to KEY_Z
-    zip
-      [65 ..]
-      [30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44]
-      -- KEY_0 to KEY_9
-      ++ zip [48 .. 57] [11, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-      -- KEY_F1 to KEY_F12
-      ++ zip [4194332 ..] ([59 .. 68] ++ [87, 88])
-      ++ [ (32, 57), -- space
-           (39, 40), -- apostrophe
-           (44, 51), -- comma
-           (45, 12), -- minus
-           (46, 52), -- period
-           (47, 53), -- slash
-           (59, 39), -- semicolon
-           (61, 13), -- equal
-           (91, 26), -- bracket left
-           (92, 43), -- backslash
-           (93, 27), -- bracket right
-           (96, 41), -- grave
-           (4194305, 1), -- escape
-           (4194306, 15), -- tab
-           (4194308, 14), -- backspace
-           (4194309, 28), -- enter
-           (4194310, 96), -- keypad enter
-           (4194311, 110), -- insert
-           (4194312, 111), -- delete
-           (4194317, 102), -- home
-           (4194318, 107), -- end
-           (4194319, 105), -- left
-           (4194320, 103), -- up
-           (4194321, 106), -- right
-           (4194322, 108), -- down
-           (4194323, 104), -- page up
-           (4194324, 109), -- page down
-           (4194325, 42), -- shift
-           (4194326, 29), -- control
-           (4194327, 125), -- meta
-           (4194328, 56), -- alt
-           (4194329, 58) -- caps lock
-         ]
+  Map.fromList
+    [ (KeyA, 30),
+      (KeyB, 48),
+      (KeyC, 46),
+      (KeyD, 32),
+      (KeyE, 18),
+      (KeyF, 33),
+      (KeyG, 34),
+      (KeyH, 35),
+      (KeyI, 23),
+      (KeyJ, 36),
+      (KeyK, 37),
+      (KeyL, 38),
+      (KeyM, 50),
+      (KeyN, 49),
+      (KeyO, 24),
+      (KeyP, 25),
+      (KeyQ, 16),
+      (KeyR, 19),
+      (KeyS, 31),
+      (KeyT, 20),
+      (KeyU, 22),
+      (KeyV, 47),
+      (KeyW, 17),
+      (KeyX, 45),
+      (KeyY, 21),
+      (KeyZ, 44),
+      (Key0, 11),
+      (Key1, 2),
+      (Key2, 3),
+      (Key3, 4),
+      (Key4, 5),
+      (Key5, 6),
+      (Key6, 7),
+      (Key7, 8),
+      (Key8, 9),
+      (Key9, 10),
+      (KeyF1, 59),
+      (KeyF2, 60),
+      (KeyF3, 61),
+      (KeyF4, 62),
+      (KeyF5, 63),
+      (KeyF6, 64),
+      (KeyF7, 65),
+      (KeyF8, 66),
+      (KeyF9, 67),
+      (KeyF10, 68),
+      (KeyF11, 87),
+      (KeyF12, 88),
+      (KeySpace, 57),
+      (KeyApostrophe, 40),
+      (KeyComma, 51),
+      (KeyMinus, 12),
+      (KeyPeriod, 52),
+      (KeySlash, 53),
+      (KeySemicolon, 39),
+      (KeyEqual, 13),
+      (KeyBracketleft, 26),
+      (KeyBackslash, 43),
+      (KeyBracketright, 27),
+      (KeyQuoteleft, 41),
+      (KeyEscape, 1),
+      (KeyTab, 15),
+      (KeyBackspace, 14),
+      (KeyEnter, 28),
+      (KeyKpEnter, 96),
+      (KeyInsert, 110),
+      (KeyDelete, 111),
+      (KeyHome, 102),
+      (KeyEnd, 107),
+      (KeyLeft, 105),
+      (KeyUp, 103),
+      (KeyRight, 106),
+      (KeyDown, 108),
+      (KeyPageup, 104),
+      (KeyPagedown, 109),
+      (KeyShift, 42),
+      (KeyCtrl, 29),
+      (KeyMeta, 125),
+      (KeyAlt, 56),
+      (KeyCapslock, 58)
+    ]
 
--- | The Linux code (@BTN_*@) of the mouse button with the given Godot
--- @MouseButton@ value: left, right and middle.
-evdevButton :: Int64 -> Maybe Word32
-evdevButton 1 = Just 0x110
-evdevButton 2 = Just 0x111
-evdevButton 3 = Just 0x112
+-- | The Linux code (@BTN_*@) of a mouse button of Godot: left, right and middle.
+evdevButton :: MouseButton -> Maybe Word32
+evdevButton MouseButtonLeft = Just 0x110
+evdevButton MouseButtonRight = Just 0x111
+evdevButton MouseButtonMiddle = Just 0x112
 evdevButton _ = Nothing

@@ -14,9 +14,9 @@ module Compositor.Stack
   )
 where
 
-import Data.Int (Int64)
 import Data.List (find, partition)
 import Data.Maybe (isNothing)
+import Godot.Enums.M (MouseButton (..))
 
 -- | Moves the chosen items to the front of the stack, which is its end.
 raise :: (a -> Bool) -> [a] -> [a]
@@ -74,12 +74,12 @@ data Scroll = Scroll
 
 -- | The step which a mouse button of the engine stands for: the wheel up, down,
 -- left and right.
-wheel :: Int64 -> Maybe Scroll
+wheel :: MouseButton -> Maybe Scroll
 wheel button = case button of
-  4 -> Just (Scroll True (-15) (-1))
-  5 -> Just (Scroll True 15 1)
-  6 -> Just (Scroll False (-15) (-1))
-  7 -> Just (Scroll False 15 1)
+  MouseButtonWheelUp -> Just (Scroll True (-15) (-1))
+  MouseButtonWheelDown -> Just (Scroll True 15 1)
+  MouseButtonWheelLeft -> Just (Scroll False (-15) (-1))
+  MouseButtonWheelRight -> Just (Scroll False 15 1)
   _ -> Nothing
 
 -- | The frames to wait after a copy which took the milliseconds, so that it

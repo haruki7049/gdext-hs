@@ -101,7 +101,8 @@ ready node = do
   the type and the value. The constructor for the numbers which the bindings do
   not know is not exported, so a `case` needs a wildcard. `toRaw` and `fromRaw`
   of `Godot.Enumeration` convert from and to numbers, such as those in a
-  `Variant`. The flags of a bit field are combined with `flags`.
+  `Variant`. Values are ordered by their numbers, so they can be keys of a
+  `Map`. The flags of a bit field are combined with `flags`.
 
 - The library keeps the state of a class. With `AtReady` it is made in `_ready`,
   and the virtual methods get a `Ref` to it, which `getState`, `modifyState` and

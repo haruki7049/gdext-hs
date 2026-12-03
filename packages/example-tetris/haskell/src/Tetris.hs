@@ -49,7 +49,6 @@ import Godot.Classes.O (objectIsClass)
 import Godot.Classes.R (renderingServerSetDefaultClearColor, renderingServerSingleton)
 import Godot.Classes.S (sceneTreeQuit)
 import Godot.Core (Color (..), GodotM, Object, Rect2 (..), Vector2 (..), borrowedObject)
-import Godot.Enumeration (fromRaw, toRaw)
 import Godot.Enums.H (HorizontalAlignment (..))
 import Godot.Enums.N (NodeInternalMode (..))
 import Godot.Utility (gdPrint, gdRandi, gdRandomize)
@@ -150,13 +149,13 @@ rawOf event = do
   button <- objectIsClass event "InputEventJoypadButton"
   motion <- objectIsClass event "InputEventJoypadMotion"
   if key
-    then Just <$> (RawKey . toRaw <$> inputEventKeyGetPhysicalKeycode event <*> inputEventIsPressed event <*> inputEventIsEcho event)
+    then Just <$> (RawKey <$> inputEventKeyGetPhysicalKeycode event <*> inputEventIsPressed event <*> inputEventIsEcho event)
     else
       if button
-        then Just <$> (RawButton . toRaw <$> inputEventJoypadButtonGetButtonIndex event <*> inputEventIsPressed event)
+        then Just <$> (RawButton <$> inputEventJoypadButtonGetButtonIndex event <*> inputEventIsPressed event)
         else
           if motion
-            then Just <$> (RawAxis . toRaw <$> inputEventJoypadMotionGetAxis event <*> inputEventJoypadMotionGetAxisValue event)
+            then Just <$> (RawAxis <$> inputEventJoypadMotionGetAxis event <*> inputEventJoypadMotionGetAxisValue event)
             else pure Nothing
 
 -- Smoke test ------------------------------------------------------------------
@@ -168,17 +167,17 @@ send raw = do
   event <- case raw of
     RawKey code pressed _ -> do
       e <- newInputEventKey
-      inputEventKeySetPhysicalKeycode e (fromRaw code)
+      inputEventKeySetPhysicalKeycode e code
       inputEventKeySetPressed e pressed
       pure e
     RawButton index pressed -> do
       e <- newInputEventJoypadButton
-      inputEventJoypadButtonSetButtonIndex e (fromRaw index)
+      inputEventJoypadButtonSetButtonIndex e index
       inputEventJoypadButtonSetPressed e pressed
       pure e
     RawAxis axis value -> do
       e <- newInputEventJoypadMotion
-      inputEventJoypadMotionSetAxis e (fromRaw axis)
+      inputEventJoypadMotionSetAxis e axis
       inputEventJoypadMotionSetAxisValue e value
       pure e
   inputParseInputEvent singleton event
