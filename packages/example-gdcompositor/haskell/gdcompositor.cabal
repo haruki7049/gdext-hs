@@ -45,12 +45,14 @@ library
     Compositor.Visibility
     Compositor.Vulkan
 
+  -- The gdext and the hswlroots are taken via `/packages/gdext` directory and `/packages/hswlroots` directory on this repo.
+  -- They are written on `/cabal.project`.
   build-depends:
-    , base
-    , containers
+    , base >= 4.21.3 && < 4.22
+    , containers >= 0.7 && < 0.8
     , gdext
     , hswlroots
-    , unliftio
+    , unliftio >= 0.2.25 && < 0.3
 
   c-sources:         cbits/gdvk.c
   cc-options:        -Wall -Wextra

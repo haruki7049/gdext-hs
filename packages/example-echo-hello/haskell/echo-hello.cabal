@@ -29,7 +29,8 @@ library
     Game
     Game.Font
 
-  -- The gdext is taken via `/packages/gdext` directory on this repo, written on `/cabal.project`
+  -- The gdext is taken via `/packages/gdext` directory on this repo.
+  -- It is written on `/cabal.project`
   build-depends:
     , base >= 4.21.3 && < 4.22
     , gdext
