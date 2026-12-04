@@ -1,0 +1,30 @@
+# How HLS loads the files. cabal loads those of the components of the packages.
+# Setup.hs and SetupHooks.hs of hswlroots belong to no component, so GHC is
+# given their options here, after the `setup-depends` of the package. Those of
+# gdext cannot be loaded: they import gdext-codegen, which a cradle written here
+# cannot share with the one of cabal. Their hooks are in GdextHooks of
+# gdext-codegen.
+cradle:
+  multi:
+    - path: ./
+      config:
+        cradle:
+          cabal:
+    - path: ./packages/hswlroots/Setup.hs
+      config:
+        cradle:
+          direct:
+            arguments: &hswlroots
+              - -ipackages/hswlroots
+              - -XHaskell2010
+              - -package=base
+              - -package=Cabal
+              - -package=Cabal-hooks
+              - -package=directory
+              - -package=filepath
+              - -package=process
+    - path: ./packages/hswlroots/SetupHooks.hs
+      config:
+        cradle:
+          direct:
+            arguments: *hswlroots

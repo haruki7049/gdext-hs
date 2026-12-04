@@ -31,6 +31,7 @@
           lib,
           pkgs,
           self',
+          config,
           ...
         }:
         let
@@ -55,23 +56,65 @@
             pkgs.vulkan-headers
             pkgs.vulkan-loader
           ];
+
+          # Loads the files of every package but the examples with HLS, as an
+          # editor does. hswlroots is buildable on Linux only, and Setup.hs and
+          # SetupHooks.hs of gdext cannot be loaded (see hie.yaml).
+          hlsCheck =
+            pkgs.runCommand "default-hls"
+              {
+                inherit (config.haskellProjects.default.outputs.devShell) nativeBuildInputs;
+                # The sandbox has no network, and the development shell has every
+                # dependency.
+                CABAL_CONFIG = pkgs.writeText "cabal-config" "offline: True\n";
+                LANG = "C.UTF-8";
+              }
+              ''
+                export HOME=$TMPDIR
+                cp -R ${inputs.self} project
+                chmod -R u+w project
+                cd project
+
+                printf 'packages:\n' >cabal.project
+                printf '  ./packages/%s\n' gdext gdext-codegen gdext-tests hswlroots >>cabal.project
+
+                files=$(find \
+                  packages/gdext/src packages/gdext-codegen/src packages/gdext-tests/test \
+                  packages/hswlroots/Setup.hs packages/hswlroots/SetupHooks.hs \
+                  ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots/test"} \
+                  -name '*.hs')
+
+                # HLS runs cabal through a script which it writes to its cache, and
+                # which starts with /usr/bin/env, which the sandbox does not offer.
+                # It keeps a script which is already there, so let a first run write
+                # it, and patch it.
+                haskell-language-server packages/gdext-codegen/src/ObjectCache.hs >/dev/null 2>&1 || true
+                patchShebangs --build "$HOME/.cache/hie-bios"
+
+                haskell-language-server $files
+                touch $out
+              '';
         in
         {
           # Build every package but the examples, and run its test suite, in
           # `nix flake check`. The examples are left out until they are migrated
           # to the current API (#34). hswlroots is buildable on Linux only.
-          checks = lib.mapAttrs' (n: v: lib.nameValuePair "build-${n}" v) (
-            lib.filterAttrs (
-              n: _:
-              !(builtins.elem n [
-                "echo-hello"
-                "gdcompositor"
-                "tetris"
-                "vr-sandbox"
-              ])
-              && (pkgs.stdenv.hostPlatform.isLinux || n != "hswlroots")
-            ) self'.packages
-          );
+          checks =
+            lib.mapAttrs' (n: v: lib.nameValuePair "build-${n}" v) (
+              lib.filterAttrs (
+                n: _:
+                !(builtins.elem n [
+                  "echo-hello"
+                  "gdcompositor"
+                  "tetris"
+                  "vr-sandbox"
+                ])
+                && (pkgs.stdenv.hostPlatform.isLinux || n != "hswlroots")
+              ) self'.packages
+            )
+            // {
+              default-hls = hlsCheck;
+            };
 
           treefmt = {
             projectRootFile = ".git/config";
