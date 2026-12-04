@@ -26,8 +26,12 @@ custom-setup
 common warnings
   ghc-options: -Wall
 
+-- GHC compiles the modules in parallel, one job per processor.
+common parallel
+  ghc-options: -j
+
 library
-  import:           warnings
+  import:           warnings, parallel
   hs-source-dirs:   src
   exposed-modules:
     Godot.Builtin.A
@@ -271,7 +275,7 @@ library
   default-language: Haskell2010
 
 test-suite tests
-  import:           warnings
+  import:           warnings, parallel
   type:             exitcode-stdio-1.0
   main-is:          Spec.hs
   other-modules:
