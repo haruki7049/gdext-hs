@@ -6,14 +6,15 @@
 --
 -- Generates the GDExtension interface header and the extension API dump from
 -- the local Godot executable, and then the bindings from that dump (see
--- @Codegen.hs@), before the library is built.
+-- @Codegen@ of the @gdext-codegen@ package), before the library is built.
 --
 -- Every output goes to the library's autogen directory under @dist-newstyle@,
 -- which Cabal already puts on the C include path.
 --
 -- Godot dumps on every build, and the hash of the dump tells whether anything
 -- changed, however the executable is reached, e.g. through a wrapper script.
--- The compiled results of earlier dumps are reused (see @ObjectCache.hs@).
+-- The compiled results of earlier dumps are reused (see @ObjectCache@ of
+-- @gdext-codegen@).
 module SetupHooks (setupHooks) where
 
 import qualified Codegen
@@ -78,10 +79,6 @@ apiFile = "extension_api.json"
 apiOutput :: Word
 apiOutput = 2
 
--- | The source of the generator, relative to the package directory.
-generatorFile :: FilePath
-generatorFile = "Codegen.hs"
-
 generateBindings :: (FilePath, String) -> IO ()
 generateBindings (outDir, _) =
   Codegen.generate (outDir FP.</> apiFile) outDir
@@ -114,21 +111,16 @@ gdextensionRules PreBuildComponentInputs {localBuildInfo = lbi, targetInfo = tar
       -- changed, so a changed executable or GODOT value is noticed on every
       -- build.
       addRuleMonitors [monitorFileExistence ".always-check-godot-version"]
-      -- A change of the generator alone would not re-run its rule, so its
-      -- source is a part of the argument.
-      -- The hooks do not run in the package directory.
-      generatorSource <-
-        liftIO (readFile (interpretSymbolicPathLBI lbi (makeRelativePathEx generatorFile)))
       dumpRule <-
         registerRule "gdextension" $
           staticRule
             (mkCommand (static Dict) (static dump) input)
             []
             (output versionModule :| map output dumpedFiles)
+      -- A change of the generator alone would not re-run its rule, so its
+      -- source is a part of the argument.
       let generatorInput =
-            ( interpretSymbolicPathLBI lbi autogenDir,
-              length generatorSource `seq` generatorSource
-            )
+            (interpretSymbolicPathLBI lbi autogenDir, Codegen.generatorSource)
       registerRule_ "bindings" $
         staticRule
           (mkCommand (static Dict) (static generateBindings) generatorInput)

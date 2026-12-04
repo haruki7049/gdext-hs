@@ -101,8 +101,9 @@
             basePackages = pkgs.haskell.packages.ghc912;
 
             # The build of gdext runs Godot to dump the GDExtension API.
+            settings.gdext-tests.check = true;
+
             settings.gdext = {
-              check = true;
               custom =
                 drv:
                 drv.overrideAttrs (old: {
@@ -124,7 +125,7 @@
               hoogle = true;
 
               # `setup-depends` of the build-type: Hooks packages
-              extraLibraries = hp: { inherit (hp) aeson Cabal-hooks cryptohash-sha256; };
+              extraLibraries = hp: { inherit (hp) Cabal-hooks; };
 
               tools = hp: {
                 hspec-discover = hp.hspec-discover; # Hspec test discover & runner tool

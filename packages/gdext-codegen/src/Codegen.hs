@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TemplateHaskell #-}
 
 -- | Generator of the bindings, driven by @extension_api.json@. It runs as a
 -- build hook of @gdext@ (see @SetupHooks.hs@).
@@ -20,6 +21,7 @@ module Codegen
     Member (..),
     generate,
     generatedModules,
+    generatorSource,
     renderTypes,
     renderVariant,
     renderBuiltins,
@@ -51,6 +53,7 @@ import Data.Char (isUpper, toLower, toUpper)
 import Data.List (group, intercalate, isInfixOf, isPrefixOf, nub, sort, sortOn, stripPrefix)
 import Data.List.NonEmpty (NonEmpty (..), toList)
 import Data.Maybe (catMaybes)
+import qualified Language.Haskell.TH.Syntax as TH
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.FilePath (takeDirectory, (</>))
 
@@ -300,6 +303,17 @@ select key entries = do
   case lookup buildConfiguration (zip names entries) of
     Just entry -> entry .: key
     Nothing -> fail ("No build configuration " ++ buildConfiguration)
+
+-- | The source of this module, as it was compiled. The build hooks of @gdext@
+-- tell a changed generator by it, so the source of any other module which
+-- affects the output of 'generate' has to be added.
+generatorSource :: String
+generatorSource =
+  $( do
+       path <- TH.makeRelativeToProject "src/Codegen.hs"
+       TH.addDependentFile path
+       TH.runIO (readFile path) >>= TH.lift
+   )
 
 -- | The modules written by 'generate', relative to the output directory.
 generatedModules :: NonEmpty FilePath

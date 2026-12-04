@@ -1,0 +1,29 @@
+cabal-version: 3.14
+name:          gdext-codegen
+version:       0.1.0.0
+license:       MIT
+author:        haruki7049
+maintainer:    tontonkirikiri@gmail.com
+build-type:    Simple
+
+common warnings
+  ghc-options: -Wall
+
+-- Used by the build hooks of gdext (see /packages/gdext/SetupHooks.hs)
+library
+  import:           warnings
+  hs-source-dirs:   src
+  exposed-modules:
+    Codegen
+    ObjectCache
+
+  build-depends:
+    , aeson
+    , base               >=4.18 && <5
+    , bytestring
+    , cryptohash-sha256
+    , directory
+    , filepath
+    , template-haskell
+
+  default-language: Haskell2010
