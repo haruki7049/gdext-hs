@@ -180,6 +180,32 @@ spec = do
         `shouldSatisfy` isInfixOf
           "arraySetIndexed :: GArray -> Int64 -> Int64 -> GodotM ()"
 
+    it "lets the methods of a singleton and of its ancestors take a receiver" $ do
+      let api =
+            engine
+              { apiClasses =
+                  [ Class "Object" False True [Method "get_class" 1 [] (Just "String") False False] Nothing [],
+                    Class "Node" False True [Method "get_name" 2 [] (Just "String") False False] (Just "Object") [],
+                    Class
+                      "SceneTree"
+                      False
+                      False
+                      [ Method "quit" 3 ["int"] Nothing False False,
+                        Method "make" 4 [] Nothing True False
+                      ]
+                      (Just "Object")
+                      []
+                  ]
+              }
+          rendered letter = either error id (renderClasses api) !! (fromEnum letter - fromEnum 'A')
+      rendered 'S'
+        `shouldSatisfy` isInfixOf "sceneTreeQuit :: (R.SceneTreeReceiver receiver) => receiver -> Int64 -> GodotM ()\nsceneTreeQuit receiver a0 =\n  R.sceneTreeReceiver receiver >>= \\self -> "
+      rendered 'S' `shouldSatisfy` isInfixOf "sceneTreeMake :: GodotM ()"
+      rendered 'S' `shouldSatisfy` isInfixOf "import qualified Godot.Singletons as R"
+      rendered 'O' `shouldSatisfy` isInfixOf "objectGetClass :: (R.ObjectReceiver receiver) => receiver -> GodotM String"
+      rendered 'N' `shouldSatisfy` isInfixOf "nodeGetName :: Object -> GodotM String"
+      rendered 'N' `shouldSatisfy` (not . isInfixOf "Godot.Singletons")
+
     it "rejects two functions with the same name" $
       renderBuiltins functions {apiBuiltins = apiBuiltins functions ++ apiBuiltins functions}
         `shouldSatisfy` either (isInfixOf "Functions with the same name") (const False)
@@ -270,6 +296,16 @@ spec = do
       let tags = either error id (renderClassTags engine)
       tags `shouldSatisfy` isInfixOf "data NodeTag sub"
       tags `shouldSatisfy` isInfixOf "nodeClass :: EngineClass (ObjectTag (NodeTag ()))\nnodeClass = unsafeEngineClass \"Node\""
+
+  describe "renderSingletons" $
+    it "names each singleton, which stands for its class and the ancestors" $ do
+      let singletons = either error id (renderSingletons engine)
+      singletons `shouldSatisfy` isInfixOf "data SceneTree = SceneTree"
+      singletons `shouldSatisfy` isInfixOf "class SceneTreeReceiver receiver where\n  sceneTreeReceiver :: receiver -> C.GodotM C.Object"
+      singletons `shouldSatisfy` isInfixOf "instance SceneTreeReceiver C.Object where\n  sceneTreeReceiver = pure"
+      singletons `shouldSatisfy` isInfixOf "instance SceneTreeReceiver SceneTree where\n  sceneTreeReceiver = (\\_ -> C.singletonObject \"SceneTree\")"
+      singletons `shouldSatisfy` isInfixOf "instance ObjectReceiver SceneTree where"
+      singletons `shouldSatisfy` (not . isInfixOf "NodeReceiver")
 
   describe "renderVirtuals" $ do
     let node = either error id (renderVirtuals engine) !! 13
