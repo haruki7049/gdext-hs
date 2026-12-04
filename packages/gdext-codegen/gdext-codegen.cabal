@@ -9,21 +9,25 @@ build-type:    Simple
 common warnings
   ghc-options: -Wall
 
--- Used by the build hooks of gdext (see /packages/gdext/SetupHooks.hs)
+-- The build hooks of gdext, and what they are made of
 library
   import:           warnings
   hs-source-dirs:   src
   exposed-modules:
     Codegen
+    GdextHooks
     ObjectCache
 
   build-depends:
     , aeson
     , base               >=4.18 && <5
     , bytestring
+    , Cabal              >=3.18 && <3.19
+    , Cabal-hooks        >=3.18 && <3.19
     , cryptohash-sha256
     , directory
     , filepath
+    , process
     , template-haskell
 
   default-language: Haskell2010

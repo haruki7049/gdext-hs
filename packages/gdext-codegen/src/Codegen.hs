@@ -2,7 +2,7 @@
 {-# LANGUAGE TemplateHaskell #-}
 
 -- | Generator of the bindings, driven by @extension_api.json@. It runs as a
--- build hook of @gdext@ (see @SetupHooks.hs@).
+-- build hook of @gdext@ (see "GdextHooks").
 --
 -- The memory layouts are those of the @float_64@ build configuration.
 module Codegen
@@ -310,7 +310,9 @@ select key entries = do
 generatorSource :: String
 generatorSource =
   $( do
-       path <- TH.makeRelativeToProject "src/Codegen.hs"
+       -- The path by which GHC reads this module, whatever the working directory
+       -- is, e.g. of HLS.
+       path <- TH.loc_filename <$> TH.location
        TH.addDependentFile path
        TH.runIO (readFile path) >>= TH.lift
    )

@@ -11,10 +11,7 @@ custom-setup
     , base           >=4.18 && <5
     , Cabal          >=3.18 && <3.19
     , Cabal-hooks    >=3.18 && <3.19
-    , directory
-    , filepath
     , gdext-codegen
-    , process
 
 common warnings
   ghc-options: -Wall
