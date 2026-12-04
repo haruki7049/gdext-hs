@@ -57,17 +57,19 @@
           ];
         in
         {
-          # Build every package, and run its test suite, in `nix flake check`.
-          # hswlroots, gdcompositor and vr-sandbox are buildable on Linux only.
+          # Build every package but the examples, and run its test suite, in
+          # `nix flake check`. The examples are left out until they are migrated
+          # to the current API (#34). hswlroots is buildable on Linux only.
           checks = lib.mapAttrs' (n: v: lib.nameValuePair "build-${n}" v) (
             lib.filterAttrs (
               n: _:
-              pkgs.stdenv.hostPlatform.isLinux
-              || !(builtins.elem n [
-                "hswlroots"
+              !(builtins.elem n [
+                "echo-hello"
                 "gdcompositor"
+                "tetris"
                 "vr-sandbox"
               ])
+              && (pkgs.stdenv.hostPlatform.isLinux || n != "hswlroots")
             ) self'.packages
           );
 

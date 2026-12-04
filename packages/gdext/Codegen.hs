@@ -28,6 +28,7 @@ module Codegen
     renderClasses,
     renderUtility,
     renderClassTags,
+    renderSingletons,
     renderVirtuals,
     fieldPrefix,
   )
@@ -47,7 +48,7 @@ import Data.Aeson
 import qualified Data.Aeson as Aeson
 import Data.Aeson.Types (Parser)
 import Data.Char (isUpper, toLower, toUpper)
-import Data.List (group, intercalate, isInfixOf, isPrefixOf, sort, sortOn, stripPrefix)
+import Data.List (group, intercalate, isInfixOf, isPrefixOf, nub, sort, sortOn, stripPrefix)
 import Data.List.NonEmpty (NonEmpty (..), toList)
 import Data.Maybe (catMaybes)
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
@@ -311,7 +312,7 @@ generatedModules =
       ]
     ++ ["Godot" </> "Utility.hs"]
     ++ ["Godot" </> "Enums" </> [letter] ++ ".hs" | letter <- letters]
-    ++ ["Godot" </> "ClassTags.hs"]
+    ++ ["Godot" </> "ClassTags.hs", "Godot" </> "Singletons.hs"]
     ++ ["Godot" </> "Virtuals" </> [letter] ++ ".hs" | letter <- letters]
 
 -- | The modules of the functions of built-in types and classes are named after
@@ -680,6 +681,10 @@ data Body
     InContext String
   | -- | An expression which is an action of @GodotM@ already
     Direct String
+  | -- | Like 'InContext', for a method of the class with the name which can be
+    -- called on a singleton: its first parameter is a receiver (see
+    -- "Godot.Singletons"), and the expression uses its object as @self@
+    OnReceiver String String
 
 -- | How a value of a type appears in the generated code.
 data Kind
@@ -1086,17 +1091,30 @@ renderFunction :: Function -> [String]
 renderFunction f =
   [ functionName f
       ++ " :: "
+      ++ context
       ++ intercalate
         " -> "
         (map snd (functionParameters f) ++ ["GodotM " ++ functionResult f]),
-    unwords (functionName f : map fst (functionParameters f)) ++ " =",
+    unwords (functionName f : parameterNames) ++ " =",
     "  " ++ body,
     ""
   ]
   where
+    context = case functionBody f of
+      OnReceiver cls _ -> "(R." ++ receiverClass cls ++ " receiver) => "
+      _ -> ""
+
+    parameterNames = case functionBody f of
+      OnReceiver _ _ -> "receiver" : drop 1 (map fst (functionParameters f))
+      _ -> map fst (functionParameters f)
+
     body = case functionBody f of
-      InContext expression -> "C.withContext $ \\ctx -> " ++ expression
+      InContext expression -> inContext expression
       Direct expression -> expression
+      OnReceiver cls expression ->
+        "R." ++ receiverMethod cls ++ " receiver >>= \\self -> " ++ inContext expression
+
+    inContext expression = "C.withContext $ \\ctx -> " ++ expression
 
 -- | Renders the modules with the functions of the built-in types, one for each
 -- of 'letters'.
@@ -1108,11 +1126,28 @@ renderBuiltins api = do
 
 -- Godot.Classes and Godot.Utility ---------------------------------------------
 
+-- | The type class of what the methods of the class can be called on.
+receiverClass :: String -> String
+receiverClass cls = cls ++ "Receiver"
+
+-- | The method of 'receiverClass', which gives the object.
+receiverMethod :: String -> String
+receiverMethod cls = fieldPrefix cls ++ "Receiver"
+
+-- | The classes whose methods can be called on a singleton: those of the
+-- singletons and their ancestors.
+receiverClasses :: Api -> Either String [String]
+receiverClasses api = nub . concat <$> mapM (ancestry api . snd) (apiSingletons api)
+
 -- | The constructor, the singleton accessor and the methods of one class.
 -- Methods with a variable number of arguments are not generated yet.
 classFunctions :: Api -> Class -> Either String [Function]
 classFunctions api cls = do
-  methods <- mapM methodFunction (filter (not . methodIsVararg) (classMethods cls))
+  receivers <- receiverClasses api
+  methods <-
+    mapM
+      (methodFunction (name `elem` receivers))
+      (filter (not . methodIsVararg) (classMethods cls))
   pure (constructors ++ singletons ++ methods)
   where
     name = className cls
@@ -1135,10 +1170,11 @@ classFunctions api cls = do
         singletonClass == name
       ]
 
-    methodFunction m =
-      let (self, selfExpression)
+    methodFunction onSingleton m =
+      let received = onSingleton && not (methodIsStatic m)
+          (self, selfExpression)
             | methodIsStatic m = ([], "Nothing")
-            | otherwise = ([("self", "Object")], "(Just self)")
+            | otherwise = ([("self", if received then "receiver" else "Object")], "(Just self)")
           call =
             unwords
               [ "S.classMethod ctx",
@@ -1147,7 +1183,12 @@ classFunctions api cls = do
                 show (methodHash m),
                 selfExpression
               ]
-       in callableFunction api (fieldPrefix name ++ camelCase (methodName m)) self call m
+       in (if received then fmap onReceiver else id)
+            (callableFunction api (fieldPrefix name ++ camelCase (methodName m)) self call m)
+
+    onReceiver function = case functionBody function of
+      InContext expression -> function {functionBody = OnReceiver name expression}
+      _ -> function
 
 utilityFunctions :: Api -> Either String [Function]
 utilityFunctions api = mapM function (apiUtilities api)
@@ -1313,6 +1354,64 @@ renderEnums api = do
                   ]
                     ++ concatMap renderEnum own
 
+-- Godot.Singletons ------------------------------------------------------------
+
+-- | Renders the module with the names of the singletons, which their methods
+-- accept in place of their objects, and the type classes which say so.
+renderSingletons :: Api -> Either String String
+renderSingletons api = do
+  classes <- receiverClasses api
+  singletons <- mapM declaration (apiSingletons api)
+  let exports =
+        [receiverClass cls ++ " (..)" | cls <- classes]
+          ++ [singleton ++ " (..)" | (singleton, _) <- apiSingletons api]
+  pure . unlines $
+    [ "-- | The singletons of the engine, to call their methods on.",
+      "--",
+      "-- A method of the class of a singleton, or of an ancestor of that class,",
+      "-- takes an @Object@ as usual, or the name of the singleton, which stands",
+      "-- for its object.",
+      "-- Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
+      "-- Do not edit."
+    ]
+      ++ if null exports
+        then ["module Godot.Singletons () where"]
+        else
+          [ "module Godot.Singletons",
+            "  ( " ++ intercalate ",\n    " exports,
+            "  )",
+            "where",
+            "",
+            "import qualified Godot.Core as C",
+            ""
+          ]
+            ++ concatMap receiver classes
+            ++ concat singletons
+  where
+    receiver cls =
+      [ "-- | What the methods of @" ++ cls ++ "@ can be called on.",
+        "class " ++ receiverClass cls ++ " receiver where",
+        "  " ++ receiverMethod cls ++ " :: receiver -> C.GodotM C.Object",
+        "",
+        "-- | As the engine does not type its objects, any of them is accepted."
+      ]
+        ++ instanceOf cls "C.Object" "pure"
+    instanceOf cls instanceType definition =
+      [ "instance " ++ receiverClass cls ++ " " ++ instanceType ++ " where",
+        "  " ++ receiverMethod cls ++ " = " ++ definition,
+        "  {-# INLINE " ++ receiverMethod cls ++ " #-}",
+        ""
+      ]
+    declaration (singleton, singletonClass) = do
+      classes <- ancestry api singletonClass
+      let object = "(\\_ -> C.singletonObject " ++ show singleton ++ ")"
+      pure $
+        [ "-- | Stands for the object of the singleton @" ++ singleton ++ "@.",
+          "data " ++ singleton ++ " = " ++ singleton,
+          ""
+        ]
+          ++ concat [instanceOf cls singleton object | cls <- classes]
+
 -- | Renders every module of 'generatedModules', in their order.
 renderBindings :: Api -> Either String [String]
 renderBindings api = do
@@ -1323,6 +1422,7 @@ renderBindings api = do
   utility <- renderUtility api
   enums <- renderEnums api
   tags <- renderClassTags api
+  singletons <- renderSingletons api
   virtualModules <- renderVirtuals api
   -- The names have to be distinct across the modules too, as users combine them.
   allFunctions <-
@@ -1333,12 +1433,14 @@ renderBindings api = do
           utilityFunctions api
         ]
   described <- concat <$> mapM (virtualDescriptions api) (apiClasses api)
+  receivers <- receiverClasses api
   distinctNames
     ( map functionName allFunctions
+        ++ map receiverMethod receivers
         ++ map descriptionName described
         ++ map (classValue . className) (apiClasses api)
     )
-  pure ([types, variant] ++ builtins ++ classes ++ [utility] ++ enums ++ [tags] ++ virtualModules)
+  pure ([types, variant] ++ builtins ++ classes ++ [utility] ++ enums ++ [tags, singletons] ++ virtualModules)
 
 -- Godot.ClassTags and Godot.Virtuals -------------------------------------------
 
@@ -1581,6 +1683,7 @@ renderModule api name description functions =
             "import qualified Godot.Variant as V",
             "import qualified Godot.Enumeration as E"
           ]
+            ++ ["import qualified Godot.Singletons as R" | received]
             ++ [ "import qualified Godot.Enums." ++ [letter]
                | letter <- letters,
                  any (isInfixOf ("Godot.Enums." ++ [letter] ++ ".")) signatureTypes
@@ -1588,6 +1691,7 @@ renderModule api name description functions =
             ++ [""]
             ++ concatMap renderFunction functions
   where
+    received = not (null [() | Function {functionBody = OnReceiver _ _} <- functions])
     signatureTypes = concat [functionResult f : map snd (functionParameters f) | f <- functions]
     types =
       "Object"

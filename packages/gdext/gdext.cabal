@@ -120,6 +120,7 @@ library
     Godot.Handle
     Godot.Interface
     Godot.Lifecycle
+    Godot.Singletons
     Godot.Support
     Godot.Types
     Godot.Utility
@@ -235,6 +236,7 @@ library
     Godot.Enums.Z
     Godot.Types
     Godot.ClassTags
+    Godot.Singletons
     Godot.Utility
     Godot.Variant
     Godot.Virtuals.A
