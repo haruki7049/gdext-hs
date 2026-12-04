@@ -16,7 +16,7 @@ foreign-library echo-hello-plugin
   default-language: Haskell2010
   ghc-options:      -threaded
   build-depends:
-    , base
+    , base >= 4.21.3 && < 4.22
     , echo-hello
     , gdext
 
