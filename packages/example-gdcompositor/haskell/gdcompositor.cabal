@@ -21,7 +21,7 @@ foreign-library gdcompositor-plugin
   default-language: Haskell2010
   ghc-options:      -threaded
   build-depends:
-    , base >= 4.21.3 && < 4.22
+    , base          >=4.21.3 && <4.22
     , gdcompositor
     , gdext
 
@@ -48,11 +48,11 @@ library
   -- The gdext and the hswlroots are taken via `/packages/gdext` directory and `/packages/hswlroots` directory on this repo.
   -- They are written on `/cabal.project`.
   build-depends:
-    , base >= 4.21.3 && < 4.22
-    , containers >= 0.7 && < 0.8
+    , base        >=4.21.3 && <4.22
+    , containers  >=0.7    && <0.8
     , gdext
     , hswlroots
-    , unliftio >= 0.2.25 && < 0.3
+    , unliftio    >=0.2.25 && <0.3
 
   c-sources:         cbits/gdvk.c
   cc-options:        -Wall -Wextra
