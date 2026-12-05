@@ -12,6 +12,7 @@ module Godot.Core
     newContext,
     freeContext,
     releasePendingValues,
+    releaseOpaque,
     stringName,
     cachedClassName,
 
@@ -99,6 +100,7 @@ import Foreign.Ptr (Ptr, castPtr, nullFunPtr, nullPtr)
 import Foreign.Storable (Storable (..))
 import qualified GHC.Foreign as GHC
 import GHC.IO.Encoding (utf8)
+import Godot.Connections (Connections, disconnections, newConnections)
 import Godot.Handle
 import Godot.Interface
 import Godot.Object.Internal (Obj (..), unsafeRetypeObject)
@@ -113,6 +115,8 @@ data Context = Context
     methodBinds :: IORef (Map.Map (String, String) (Ptr ())),
     -- | The classes found by 'cachedClassName'
     classNames :: IORef (Map.Map String String),
+    -- | The functions which are connected to signals
+    connections :: Connections,
     -- | Every value which has to be released
     handles :: HandleStore
   }
@@ -188,11 +192,14 @@ newContext api libraryPtr =
     <$> newIORef Map.empty
     <*> newIORef Map.empty
     <*> newIORef Map.empty
+    <*> newConnections
     <*> newHandleStore
 
 -- | Releases every remaining value and frees the context.
 freeContext :: Context -> IO ()
 freeContext ctx = do
+  -- Signals must not call into an extension which is gone.
+  disconnections (connections ctx) >>= sequence_
   -- Releasing calls into the engine, which needs the cached names.
   closeHandleStore (handles ctx)
   cached <- readIORef (names ctx)
@@ -204,6 +211,13 @@ freeContext ctx = do
 -- engine do this on entry. Only the main thread releases anything.
 releasePendingValues :: Context -> IO ()
 releasePendingValues ctx = releasePending (handles ctx)
+
+-- | Gives up the value at once, if on the main thread of the engine, and with
+-- the next release otherwise. It must not be used afterwards.
+releaseOpaque :: (Opaque a) => Context -> a -> IO ()
+releaseOpaque ctx value = do
+  dropHandle (opaqueHandle value)
+  releasePending (handles ctx)
 
 -- | Returns a pointer to the cached @StringName@ with the given ASCII content.
 stringName :: Context -> String -> IO (Ptr ())
