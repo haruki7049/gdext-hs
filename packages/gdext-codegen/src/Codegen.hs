@@ -52,10 +52,13 @@ import Data.Aeson.Types (Parser)
 import Data.Char (isUpper, toLower, toUpper)
 import Data.List (group, intercalate, isInfixOf, isPrefixOf, nub, sort, sortOn, stripPrefix)
 import Data.List.NonEmpty (NonEmpty (..), toList)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes)
+import Documentation (comment)
 import qualified Language.Haskell.TH.Syntax as TH
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.FilePath (takeDirectory, (</>))
+import System.IO (IOMode (..), hPutStr, hSetEncoding, utf8, withFile)
 
 -- | The parts of @extension_api.json@ which the generator reads.
 data Api = Api
@@ -76,7 +79,10 @@ data Api = Api
     apiSingletons :: [(String, String)],
     -- | The enumerations and bit fields, global ones and those of classes and
     -- built-in types
-    apiEnums :: [Enumeration]
+    apiEnums :: [Enumeration],
+    -- | The descriptions of the dump, in the markup of the engine, under the
+    -- keys of 'commentFor'
+    apiDocs :: Map.Map [String] String
   }
 
 -- | An enumeration or a bit field of the engine.
@@ -299,6 +305,7 @@ instance FromJSON Api where
               classes <- o .: "classes"
               pure (global ++ concat [own | Owner own <- builtins ++ classes])
           )
+      <*> documentation o
     where
       namedEntry :: String -> [Object] -> Parser Object
       namedEntry wanted entries = do
@@ -306,6 +313,64 @@ instance FromJSON Api where
         maybe (fail ("No enum " ++ wanted)) pure (lookup wanted (zip names entries))
 
       pair key entry = (,) <$> entry .: "name" <*> entry .: key
+
+-- | The descriptions of the dump which say something, under the kind of what
+-- they describe and its names.
+documentation :: Object -> Parser (Map.Map [String] String)
+documentation o = do
+  classes <- o .: "classes" >>= mapM ofClass
+  builtins <- o .: "builtin_classes" >>= mapM ofBuiltin
+  utilities <- every o "utility_functions" (entry ["utility"])
+  global <- o .: "global_enums" >>= mapM (ofEnum "")
+  pure (Map.fromList (concatMap (filter (not . null . snd)) (classes ++ builtins ++ utilities : global)))
+  where
+    ofClass :: Object -> Parser [([String], String)]
+    ofClass cls = do
+      name <- cls .: "name"
+      own <- ofType "class" name cls
+      methods <- every cls "methods" (entry ["method", name])
+      enums <- every cls "enums" (ofEnum (name ++ "."))
+      pure (own ++ methods ++ enums)
+
+    ofBuiltin :: Object -> Parser [([String], String)]
+    ofBuiltin builtin = do
+      name <- builtin .: "name"
+      own <- ofType "builtin" name builtin
+      methods <- every builtin "methods" (entry ["builtin method", name])
+      members <- every builtin "members" (entry ["member", name])
+      constants <- every builtin "constants" (entry ["constant", name])
+      constructors <- every builtin "constructors" $ \c -> do
+        index <- c .: "index" :: Parser Int
+        text <- c .:? "description" .!= ""
+        pure [(["constructor", name, show index], text)]
+      enums <- every builtin "enums" (ofEnum (name ++ "."))
+      pure (own ++ methods ++ members ++ constants ++ constructors ++ enums)
+
+    -- A class or built-in type is described briefly and then at length.
+    ofType kind name entries = do
+      brief <- entries .:? "brief_description" .!= ""
+      long <- entries .:? "description" .!= ""
+      pure [([kind, name], intercalate "\n" (filter (not . null) [brief, long]))]
+
+    ofEnum owner enum = do
+      name <- enum .: "name"
+      every enum "values" (entry ["value", owner ++ name])
+
+    entry key described' = do
+      name <- described' .: "name"
+      text <- described' .:? "description" .!= ""
+      pure [(key ++ [name], text)]
+
+    every :: Object -> Key -> (Object -> Parser [([String], String)]) -> Parser [([String], String)]
+    every entries key read' = entries .:? key .!= [] >>= fmap concat . mapM read'
+
+-- | The Haddock comment for what 'apiDocs' has under the key, if anything.
+commentFor :: Api -> [String] -> [String]
+commentFor api key = maybe [] (comment isType) (Map.lookup key (apiDocs api))
+  where
+    isType name =
+      name `elem` ["bool", "int", "float", "Variant", "@GlobalScope", "@GDScript"]
+        || any (\kind -> Map.member [kind, name] (apiDocs api)) ["class", "builtin"]
 
 -- | The value under the key of the entry which belongs to the build
 -- configuration.
@@ -316,17 +381,18 @@ select key entries = do
     Just entry -> entry .: key
     Nothing -> fail ("No build configuration " ++ buildConfiguration)
 
--- | The source of this module, as it was compiled. The build hooks of @gdext@
--- tell a changed generator by it, so the source of any other module which
--- affects the output of 'generate' has to be added.
+-- | The source of this module and of "Documentation", as it was compiled. The
+-- build hooks of @gdext@ tell a changed generator by it, so the source of any
+-- other module which affects the output of 'generate' has to be added.
 generatorSource :: String
 generatorSource =
   $( do
        -- The path by which GHC reads this module, whatever the working directory
        -- is, e.g. of HLS.
        path <- TH.loc_filename <$> TH.location
-       TH.addDependentFile path
-       TH.runIO (readFile path) >>= TH.lift
+       let paths = [path, takeDirectory path </> "Documentation.hs"]
+       mapM_ TH.addDependentFile paths
+       TH.runIO (concat <$> mapM readFile paths) >>= TH.lift
    )
 
 -- | The modules written by 'generate', relative to the output directory.
@@ -359,7 +425,10 @@ generate apiFile outDir = do
   where
     write file contents = do
       createDirectoryIfMissing True (takeDirectory (outDir </> file))
-      writeFile (outDir </> file) contents
+      -- The descriptions are not ASCII, whatever the locale is.
+      withFile (outDir </> file) WriteMode $ \handle -> do
+        hSetEncoding handle utf8
+        hPutStr handle contents
 
 -- Godot.Types -----------------------------------------------------------------
 
@@ -471,23 +540,25 @@ renderRecord api (name, unordered) = do
         | (m, v) <- zip members variables
         ]
   Right $
-    [ "data " ++ haskell ++ " = " ++ haskell,
-      "  { " ++ intercalate ",\n    " fields,
-      "  }",
-      "  deriving (Eq, Show)",
-      "",
-      "instance Storable " ++ haskell ++ " where",
-      "  sizeOf _ = " ++ show size,
-      "  alignment _ = 4",
-      "  peek p = " ++ haskell ++ " <$> " ++ intercalate " <*> " peeks,
-      "  poke p (" ++ unwords (haskell : variables) ++ ") = do"
-    ]
+    commentFor api ["builtin", name]
+      ++ [ "data " ++ haskell ++ " = " ++ haskell,
+           "  { " ++ intercalate ",\n    " fields,
+           "  }",
+           "  deriving (Eq, Show)",
+           "",
+           "instance Storable " ++ haskell ++ " where",
+           "  sizeOf _ = " ++ show size,
+           "  alignment _ = 4",
+           "  peek p = " ++ haskell ++ " <$> " ++ intercalate " <*> " peeks,
+           "  poke p (" ++ unwords (haskell : variables) ++ ") = do"
+         ]
       ++ pokes
       ++ [""]
   where
     field member = do
       memberHaskell <- memberType (memberMeta member)
-      Right (fieldPrefix name ++ capitalize (memberName member) ++ " :: !" ++ memberHaskell)
+      let declaration = fieldPrefix name ++ capitalize (memberName member) ++ " :: !" ++ memberHaskell
+      Right (intercalate "\n    " (commentFor api ["member", name, memberName member] ++ [declaration]))
 
     memberType "float" = Right "Float"
     memberType "int32" = Right "Int32"
@@ -507,11 +578,12 @@ renderPlain api name = do
     then Right ()
     else Left ("Unsupported size of " ++ name ++ ": " ++ show size)
   let haskell = typeName name
-  Right
-    [ "newtype " ++ haskell ++ " = " ++ haskell ++ " Word64",
-      "  deriving (Eq, Show, Storable)",
-      ""
-    ]
+  Right $
+    commentFor api ["builtin", name]
+      ++ [ "newtype " ++ haskell ++ " = " ++ haskell ++ " Word64",
+           "  deriving (Eq, Show, Storable)",
+           ""
+         ]
 
 opaqueClass :: [String]
 opaqueClass =
@@ -534,16 +606,17 @@ renderOpaque api name = do
   size <- lookupOr "size" name (apiSizes api)
   number <- variantType api name
   let haskell = typeName name
-  Right
-    [ "newtype " ++ haskell ++ " = " ++ haskell ++ " Handle",
-      "",
-      "instance Opaque " ++ haskell ++ " where",
-      "  opaqueType _ = " ++ show number,
-      "  opaqueSize _ = " ++ show size,
-      "  opaqueFromHandle = " ++ haskell,
-      "  opaqueHandle (" ++ haskell ++ " handle) = handle",
-      ""
-    ]
+  Right $
+    commentFor api ["builtin", name]
+      ++ [ "newtype " ++ haskell ++ " = " ++ haskell ++ " Handle",
+           "",
+           "instance Opaque " ++ haskell ++ " where",
+           "  opaqueType _ = " ++ show number,
+           "  opaqueSize _ = " ++ show size,
+           "  opaqueFromHandle = " ++ haskell,
+           "  opaqueHandle (" ++ haskell ++ " handle) = handle",
+           ""
+         ]
 
 -- Godot.Variant ---------------------------------------------------------------
 
@@ -681,8 +754,14 @@ data Function = Function
     -- | The names and types of the parameters
     functionParameters :: [(String, String)],
     functionResult :: String,
-    functionBody :: Body
+    functionBody :: Body,
+    -- | The key of the description in 'apiDocs'
+    functionKey :: [String]
   }
+
+-- | The function with the description under the key.
+documented :: [String] -> Function -> Function
+documented key function = function {functionKey = key}
 
 -- | The right-hand side of a generated function.
 data Body
@@ -884,6 +963,7 @@ callableFunction api name self call m = do
         (self ++ typed ++ extra)
         (maybe "()" haskellType result)
         (InContext (checked (resultOf Assigned result (call ++ " " ++ passed))))
+        []
     )
   where
     checked expression
@@ -936,7 +1016,8 @@ builtinFunctions api builtin
                 show (methodHash m),
                 selfExpression
               ]
-      callableFunction api (prefix ++ camelCase (methodName m)) self call m
+      documented ["builtin method", name, methodName m]
+        <$> callableFunction api (prefix ++ camelCase (methodName m)) self call m
 
     constructorFunction number c = do
       (typed, arguments) <- parametersOf api (constructorArguments c)
@@ -950,6 +1031,7 @@ builtinFunctions api builtin
             typed
             (haskellType result)
             (InContext (resultOf Constructed (Just result) call))
+            ["constructor", name, show (constructorIndex c)]
         )
 
     operatorFunction o = do
@@ -992,6 +1074,7 @@ builtinFunctions api builtin
             (left ++ right)
             (haskellType result)
             (InContext (resultOf Assigned (Just result) call))
+            []
         )
 
     memberFunctions number field = do
@@ -1016,12 +1099,14 @@ builtinFunctions api builtin
             (prefix ++ "Member" ++ camelCase (fieldName field))
             [self]
             (haskellType kind)
-            (InContext (resultOf Assigned (Just kind) get)),
+            (InContext (resultOf Assigned (Just kind) get))
+            ["member", name, fieldName field],
           Function
             (prefix ++ "SetMember" ++ camelCase (fieldName field))
             [self, ("value", haskellType kind)]
             (snd self)
             (InContext set)
+            ["member", name, fieldName field]
         ]
 
     constantFunction number c = do
@@ -1043,6 +1128,7 @@ builtinFunctions api builtin
                     "(C.peekStorableVariant ctx " ++ show typeNumber ++ ")"
                   ]
             )
+            ["constant", name, constantName c]
         )
 
     -- A keyed type is not accessed by index.
@@ -1079,12 +1165,14 @@ builtinFunctions api builtin
             (prefix ++ "GetIndexed")
             [self, index]
             (haskellType kind)
-            (InContext (resultOf Assigned (Just kind) get)),
+            (InContext (resultOf Assigned (Just kind) get))
+            [],
           Function
             (prefix ++ "SetIndexed")
             [self, index, ("value", haskellType kind)]
             setResult
             (InContext setBody)
+            []
         ]
 
     keyedFunctions number element = do
@@ -1108,22 +1196,24 @@ builtinFunctions api builtin
             (prefix ++ "GetKeyed")
             [self, key]
             (haskellType kind)
-            (InContext (resultOf Assigned (Just kind) get)),
-          Function (prefix ++ "SetKeyed") [self, key, ("value", haskellType kind)] "()" (InContext set)
+            (InContext (resultOf Assigned (Just kind) get))
+            [],
+          Function (prefix ++ "SetKeyed") [self, key, ("value", haskellType kind)] "()" (InContext set) []
         ]
 
-renderFunction :: Function -> [String]
-renderFunction f =
-  [ functionName f
-      ++ " :: "
-      ++ context
-      ++ intercalate
-        " -> "
-        (map snd (functionParameters f) ++ ["GodotM " ++ functionResult f]),
-    unwords (functionName f : parameterNames) ++ " =",
-    "  " ++ body,
-    ""
-  ]
+renderFunction :: Api -> Function -> [String]
+renderFunction api f =
+  commentFor api (functionKey f)
+    ++ [ functionName f
+           ++ " :: "
+           ++ context
+           ++ intercalate
+             " -> "
+             (map snd (functionParameters f) ++ ["GodotM " ++ functionResult f]),
+         unwords (functionName f : parameterNames) ++ " =",
+         "  " ++ body,
+         ""
+       ]
   where
     context = case functionBody f of
       OnReceiver cls _ -> "(R." ++ receiverClass cls ++ " receiver) => "
@@ -1178,7 +1268,7 @@ classFunctions api cls = do
     name = className cls
 
     constructors =
-      [ Function ("new" ++ name) [] "Object" (Direct (construction ++ " " ++ show name))
+      [ Function ("new" ++ name) [] "Object" (Direct (construction ++ " " ++ show name)) []
       | classIsInstantiable cls
       ]
     construction
@@ -1191,6 +1281,7 @@ classFunctions api cls = do
           []
           "Object"
           (Direct ("C.singletonObject " ++ show singleton))
+          []
       | (singleton, singletonClass) <- apiSingletons api,
         singletonClass == name
       ]
@@ -1209,7 +1300,9 @@ classFunctions api cls = do
                 selfExpression
               ]
        in (if received then fmap onReceiver else id)
-            (callableFunction api (fieldPrefix name ++ camelCase (methodName m)) self call m)
+            ( documented ["method", name, methodName m]
+                <$> callableFunction api (fieldPrefix name ++ camelCase (methodName m)) self call m
+            )
 
     onReceiver function = case functionBody function of
       InContext expression -> function {functionBody = OnReceiver name expression}
@@ -1220,7 +1313,8 @@ utilityFunctions api = mapM function (apiUtilities api)
   where
     function m =
       let call = unwords ["S.utilityFunction ctx", show (methodName m), show (methodHash m)]
-       in callableFunction api ("gd" ++ camelCase (methodName m)) [] call m
+       in documented ["utility", methodName m]
+            <$> callableFunction api ("gd" ++ camelCase (methodName m)) [] call m
 
 -- | Renders the modules with the functions of the classes, one for each of
 -- 'letters'.
@@ -1303,10 +1397,10 @@ unrecognized e = enumTypeName (enumName e) ++ "Unrecognized"
 
 -- | The type of an enumeration with its instance. Several names of one number
 -- make one constructor and pattern synonyms.
-renderEnum :: Enumeration -> [String]
-renderEnum e =
+renderEnum :: Api -> Enumeration -> [String]
+renderEnum api e =
   [ "data " ++ name,
-    "  = " ++ intercalate "\n  | " (map fst constructors ++ [unrecognized e ++ " !Int64"]),
+    "  = " ++ intercalate "\n  | " (map (constructorWith . fst) constructors ++ [unrecognized e ++ " !Int64"]),
     "  deriving (Eq, Show)",
     "",
     "-- | By number",
@@ -1325,12 +1419,18 @@ renderEnum e =
          ""
        ]
     ++ concat
-      [ ["pattern " ++ alias ++ " :: " ++ name, "pattern " ++ alias ++ " = " ++ constructor, ""]
+      [ documentationOf alias ++ ["pattern " ++ alias ++ " :: " ++ name, "pattern " ++ alias ++ " = " ++ constructor, ""]
       | (alias, constructor) <- aliases
       ]
   where
     name = enumTypeName (enumName e)
     (constructors, aliases) = foldl place ([], []) (enumConstructors e)
+    constructorWith constructor = intercalate "\n    " (documentationOf constructor ++ [constructor])
+    -- The values keep their order, so their names in the engine can be paired.
+    documentationOf constructor =
+      case lookup constructor (zip (map fst (enumConstructors e)) (map fst (enumValues e))) of
+        Just value -> commentFor api ["value", enumName e, value]
+        Nothing -> []
     place (made, other) (constructor, number) =
       case [c | (c, n) <- made, n == number] of
         original : _ -> (made, other ++ [(constructor, original)])
@@ -1377,7 +1477,7 @@ renderEnums api = do
                     "import qualified Godot.Enumeration as E",
                     ""
                   ]
-                    ++ concatMap renderEnum own
+                    ++ concatMap (renderEnum api) own
 
 -- Godot.Singletons ------------------------------------------------------------
 
@@ -1516,19 +1616,22 @@ renderClassTags api = do
     declaration cls = do
       let name = className cls
       names <- ancestry api name
-      pure
-        [ "data " ++ classTag name ++ " sub",
-          "",
-          classValue name ++ " :: EngineClass " ++ classList "" names "()",
-          classValue name ++ " = unsafeEngineClass " ++ show name,
-          ""
-        ]
+      pure $
+        commentFor api ["class", name]
+          ++ ["data " ++ classTag name ++ " sub", ""]
+          ++ commentFor api ["class", name]
+          ++ [ classValue name ++ " :: EngineClass " ++ classList "" names "()",
+               classValue name ++ " = unsafeEngineClass " ++ show name,
+               ""
+             ]
 
 -- | The description of a virtual method.
 data Description = Description
   { descriptionName :: String,
     descriptionSignature :: String,
-    descriptionLines :: [String]
+    descriptionLines :: [String],
+    -- | The key of the description in 'apiDocs'
+    descriptionKey :: [String]
   }
 
 -- | The descriptions of the virtual methods of a class. Those with pointers are
@@ -1578,6 +1681,7 @@ virtualDescriptions api cls = do
                      "    " ++ writer ++ " value"
                    ]
             )
+            ["method", className cls, methodName m]
         )
 
     argumentReader kind = case kind of
@@ -1681,7 +1785,10 @@ renderVirtuals api = do
                        ]
                     ++ [""]
                     ++ concat
-                      [ (descriptionName d ++ " :: " ++ descriptionSignature d) : descriptionLines d ++ [""]
+                      [ commentFor api (descriptionKey d)
+                          ++ (descriptionName d ++ " :: " ++ descriptionSignature d)
+                          : descriptionLines d
+                          ++ [""]
                       | d <- own
                       ]
 
@@ -1719,7 +1826,7 @@ renderModule api name description functions =
                  any (isInfixOf ("Godot.Enums." ++ [letter] ++ ".")) signatureTypes
                ]
             ++ [""]
-            ++ concatMap renderFunction functions
+            ++ concatMap (renderFunction api) functions
   where
     received = not (null [() | Function {functionBody = OnReceiver _ _} <- functions])
     signatureTypes = concat [functionResult f : map snd (functionParameters f) | f <- functions]
