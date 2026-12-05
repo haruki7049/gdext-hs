@@ -32,6 +32,7 @@ module Codegen
     renderClassTags,
     renderSingletons,
     renderVirtuals,
+    renderApi,
     fieldPrefix,
   )
 where
@@ -57,7 +58,7 @@ import Data.Maybe (catMaybes)
 import Documentation (comment)
 import qualified Language.Haskell.TH.Syntax as TH
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (isPathSeparator, takeDirectory, (</>))
 import System.IO (IOMode (..), hPutStr, hSetEncoding, utf8, withFile)
 
 -- | The parts of @extension_api.json@ which the generator reads.
@@ -408,6 +409,11 @@ generatedModules =
     ++ ["Godot" </> "Enums" </> [letter] ++ ".hs" | letter <- letters]
     ++ ["Godot" </> "ClassTags.hs", "Godot" </> "Singletons.hs"]
     ++ ["Godot" </> "Virtuals" </> [letter] ++ ".hs" | letter <- letters]
+    ++ [apiModule]
+
+-- | The module which re-exports every other one of 'generatedModules'.
+apiModule :: FilePath
+apiModule = "Godot" </> "Api.hs"
 
 -- | The modules of the functions of built-in types and classes are named after
 -- the first letters of the names of those.
@@ -1565,7 +1571,36 @@ renderBindings api = do
         ++ map descriptionName described
         ++ map (classValue . className) (apiClasses api)
     )
-  pure ([types, variant] ++ builtins ++ classes ++ [utility] ++ enums ++ [tags, singletons] ++ virtualModules)
+  pure ([types, variant] ++ builtins ++ classes ++ [utility] ++ enums ++ [tags, singletons] ++ virtualModules ++ [renderApi api])
+
+-- Godot.Api -------------------------------------------------------------------
+
+-- | Renders the module which re-exports every other generated module, so that
+-- the bindings can be imported without knowing which of them has a name. The
+-- names are distinct across the modules.
+renderApi :: Api -> String
+renderApi api =
+  unlines $
+    [ -- Some of the modules are empty.
+      "{-# OPTIONS_GHC -Wno-unused-imports -Wno-dodgy-exports #-}",
+      "",
+      "-- | Every generated binding of the engine in one module.",
+      "-- Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
+      "-- Do not edit.",
+      "module Godot.Api",
+      "  ( " ++ intercalate ",\n    " ["module " ++ name | name <- modules],
+      "  )",
+      "where",
+      ""
+    ]
+      ++ ["import " ++ name | name <- modules]
+  where
+    modules =
+      [ map dotted (take (length file - length (".hs" :: String)) file)
+      | file <- toList generatedModules,
+        file /= apiModule
+      ]
+    dotted c = if isPathSeparator c then '.' else c
 
 -- Godot.ClassTags and Godot.Virtuals -------------------------------------------
 
