@@ -23,6 +23,7 @@ test-suite tests
   main-is:          Spec.hs
   other-modules:
     CodegenSpec
+    DocumentationSpec
     EnumerationSpec
     HandleSpec
     LifecycleSpec
@@ -35,6 +36,7 @@ test-suite tests
     , aeson
     , base
     , bytestring
+    , containers
     , directory
     , filepath
     , gdext

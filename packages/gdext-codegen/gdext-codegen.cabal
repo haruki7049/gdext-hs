@@ -15,6 +15,7 @@ library
   hs-source-dirs:   src
   exposed-modules:
     Codegen
+    Documentation
     GdextHooks
     ObjectCache
 
@@ -24,6 +25,7 @@ library
     , bytestring
     , Cabal              >=3.18 && <3.19
     , Cabal-hooks        >=3.18 && <3.19
+    , containers
     , cryptohash-sha256
     , directory
     , filepath

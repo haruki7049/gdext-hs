@@ -5,6 +5,7 @@ module CodegenSpec (spec) where
 import Codegen
 import Data.Aeson (Value, eitherDecode, encode, object, (.=))
 import Data.List (isInfixOf)
+import qualified Data.Map.Strict as Map
 import Test.Hspec
 
 fixture :: Api
@@ -30,7 +31,8 @@ fixture =
       apiClasses = [],
       apiUtilities = [],
       apiSingletons = [],
-      apiEnums = []
+      apiEnums = [],
+      apiDocs = Map.empty
     }
 
 render :: Api -> String
@@ -67,11 +69,14 @@ markedClass :: Value
 markedClass =
   object
     [ "name" .= text "Node",
+      "brief_description" .= text "Brief.",
+      "description" .= text "Long.",
       "is_refcounted" .= False,
       "is_instantiable" .= True,
       "methods"
         .= [ object
                [ "name" .= text "pick",
+                 "description" .= text "Picks.",
                  "hash" .= (1 :: Int),
                  "is_virtual" .= False,
                  "is_static" .= False,
@@ -97,6 +102,11 @@ spec = do
         Right api -> do
           apiSizes api `shouldBe` [("Array", 8)]
           apiVariantTypes api `shouldBe` [("TYPE_ARRAY", 28)]
+
+    it "collects the descriptions which say something" $
+      case eitherDecode (encode (documentWith [markedClass])) of
+        Left message -> expectationFailure message
+        Right api -> Map.toList (apiDocs api) `shouldBe` [(["class", "Node"], "Brief.\nLong."), (["method", "Node", "pick"], "Picks.")]
 
     it "tells the objects which are marked as never null" $
       case eitherDecode (encode (documentWith [markedClass])) of
@@ -372,6 +382,46 @@ spec = do
     it "cannot be marked if they are not objects" $
       renderUtility marked {apiUtilities = [Method "sin" 5 ["required::int"] Nothing True False]}
         `shouldBe` Left "A required type which is not an object: int"
+
+  describe "descriptions" $ do
+    let api =
+          engine
+            { apiDocs =
+                Map.fromList
+                  [ (["class", "Node"], "A [Resource] user."),
+                    (["method", "Node", "get_tree"], "Gets the tree."),
+                    (["method", "Node", "_process"], "Runs."),
+                    (["class", "Resource"], "Data."),
+                    (["value", "Node.Mode", "MODE_A"], "The first."),
+                    (["utility", "sin"], "The sine.")
+                  ]
+            }
+        letter modules of' = either error id (modules api) !! (fromEnum of' - fromEnum 'A')
+
+    it "comment the functions of classes and the utility functions" $ do
+      letter renderClasses 'N' `shouldSatisfy` isInfixOf "-- | Gets the tree.\nnodeGetTree ::"
+      either error id (renderUtility api) `shouldSatisfy` isInfixOf "-- | The sine.\ngdSin ::"
+
+    it "comment virtual methods" $
+      letter renderVirtuals 'N' `shouldSatisfy` isInfixOf "-- | Runs.\nnodeVirtualProcess ::"
+
+    it "comment the types of classes and their values, naming other classes" $ do
+      let tags = either error id (renderClassTags api)
+      tags `shouldSatisfy` isInfixOf "-- | A @Resource@ user.\ndata NodeTag sub"
+      tags `shouldSatisfy` isInfixOf "-- | A @Resource@ user.\nnodeClass ::"
+
+    it "comment the values of enumerations" $
+      letter renderEnums 'N' `shouldSatisfy` isInfixOf "data NodeMode\n  = -- | The first.\n    NodeModeA\n"
+
+    it "comment built-in types and their members" $ do
+      let rendered =
+            render
+              fixture
+                { apiDocs =
+                    Map.fromList
+                      [(["builtin", "Vector2"], "A pair."), (["member", "Vector2", "x"], "The first.")]
+                }
+      rendered `shouldSatisfy` isInfixOf "-- | A pair.\ndata Vector2 = Vector2\n  { -- | The first.\n    vector2X :: !Float,"
 
   describe "renderClassTags" $
     it "lists a class and its ancestors in the type of its value" $ do
