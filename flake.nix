@@ -61,9 +61,11 @@
           # editor does. hswlroots is buildable on Linux only, and Setup.hs and
           # SetupHooks.hs of gdext cannot be loaded (see hie.yaml).
           hlsCheck =
-            pkgs.runCommand "default-hls"
+            pkgs.runCommandCC "default-hls"
               {
-                inherit (config.haskellProjects.default.outputs.devShell) nativeBuildInputs;
+                # The C libraries are among the buildInputs, and the compiler of
+                # runCommandCC is what finds their headers.
+                inherit (config.haskellProjects.default.outputs.devShell) nativeBuildInputs buildInputs;
                 # The sandbox has no network, and the development shell has every
                 # dependency.
                 CABAL_CONFIG = pkgs.writeText "cabal-config" "offline: True\n";
