@@ -66,8 +66,7 @@
             });
 
           # Loads the files of every package but the examples with HLS, as an
-          # editor does. hswlroots and its tests are buildable on Linux only, and
-          # Setup.hs and SetupHooks.hs of gdext cannot be loaded (see hie.yaml).
+          # editor does. hswlroots and its tests are buildable on Linux only.
           hlsCheck =
             pkgs.runCommandCC "default-hls"
               {
@@ -90,7 +89,8 @@
                   gdext gdext-codegen gdext-tests hswlroots hswlroots-tests >>cabal.project
 
                 files=$(find \
-                  packages/gdext/src packages/gdext-codegen/src packages/gdext-tests/test \
+                  packages/gdext/src packages/gdext/Setup.hs packages/gdext/SetupHooks.hs \
+                  packages/gdext-codegen/src packages/gdext-tests/test \
                   packages/hswlroots/Setup.hs packages/hswlroots/SetupHooks.hs \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots-tests/test"} \
                   -name '*.hs')
@@ -101,6 +101,8 @@
                 # it, and patch it.
                 haskell-language-server packages/gdext-codegen/src/ObjectCache.hs >/dev/null 2>&1 || true
                 patchShebangs --build "$HOME/.cache/hie-bios"
+                # The script of the cradle of Setup.hs and SetupHooks.hs of gdext
+                patchShebangs --build hie-gdext-setup.sh
 
                 haskell-language-server $files
                 touch $out
