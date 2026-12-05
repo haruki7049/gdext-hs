@@ -30,12 +30,15 @@ module Godot.Core
     destroyObject,
     singletonObject,
     adoptReference,
+    NullObject (..),
+    requireObject,
 
     -- * Arguments
     Arg (..),
     argInt,
     argBool,
     argObject,
+    argNullableObject,
     argOpaque,
     argString,
     argStringName,
@@ -77,7 +80,7 @@ module Godot.Core
   )
 where
 
-import Control.Exception (bracket_)
+import Control.Exception (Exception (..), bracket_, throwIO)
 import Control.Monad (forM_, when)
 import Control.Monad.IO.Unlift (MonadIO (..), MonadUnliftIO (..))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
@@ -96,6 +99,7 @@ import qualified GHC.Foreign as GHC
 import GHC.IO.Encoding (utf8)
 import Godot.Handle
 import Godot.Interface
+import Godot.Object.Internal (Object (..))
 import Godot.Types
 
 data Context = Context
@@ -219,24 +223,38 @@ newOpaque = withContext $ \ctx -> do
   opaqueFromHandle
     <$> newHandle (handles ctx) value (destroy ctx variantType value >> free value)
 
+-- | There was no object where there has to be one, such as in a result which
+-- the API of the engine says is never null. Takes what was looked for.
+newtype NullObject = NullObject String
+  deriving (Show)
+
+instance Exception NullObject where
+  displayException (NullObject what) = "Null object: " ++ what
+
+-- | The object, or 'NullObject' naming what was looked for.
+requireObject :: String -> Maybe Object -> IO Object
+requireObject what = maybe (throwIO (NullObject what)) pure
+
 -- | Instantiates an engine class derived from @RefCounted@.
 newRefCounted :: String -> GodotM Object
 newRefCounted className = withContext $ \ctx -> do
   name <- stringName ctx className
   pointer <- classdbConstructObject2 (interface ctx) name
-  let object = borrowedObject pointer
+  object <- requireObject ("new " ++ className) (borrowedObject pointer)
   -- NOTIFICATION_POSTINITIALIZE has to be sent after construction.
   runGodot ctx $ do
     callMethod "Object" "notification" 4023243586 object [argInt 0, argBool False]
     _ <- callMethodReturning "RefCounted" "init_ref" 2240911060 object [] :: GodotM Word8
-    adoptReference pointer
+    adopted <- adoptReference pointer
+    liftIO (requireObject ("new " ++ className) adopted)
 
 -- | Instantiates an engine class which is not derived from @RefCounted@. The
 -- object lives until the engine or 'destroyObject' frees it.
 constructObject :: String -> GodotM Object
 constructObject className = withContext $ \ctx -> do
   name <- stringName ctx className
-  object <- borrowedObject <$> classdbConstructObject2 (interface ctx) name
+  pointer <- classdbConstructObject2 (interface ctx) name
+  object <- requireObject ("new " ++ className) (borrowedObject pointer)
   -- NOTIFICATION_POSTINITIALIZE has to be sent after construction.
   runGodot ctx $ callMethod "Object" "notification" 4023243586 object [argInt 0, argBool False]
   pure object
@@ -253,20 +271,21 @@ destroyObject (Object _ (Just _)) =
 singletonObject :: String -> GodotM Object
 singletonObject name = withContext $ \ctx -> do
   namePointer <- stringName ctx name
-  borrowedObject <$> globalGetSingleton (interface ctx) namePointer
+  pointer <- globalGetSingleton (interface ctx) namePointer
+  requireObject ("the singleton " ++ name) (borrowedObject pointer)
 
 -- | Takes over a reference to a @RefCounted@ object, which is given back once
--- the result is no longer used.
-adoptReference :: Ptr () -> GodotM Object
+-- the result is no longer used. A null pointer is nothing.
+adoptReference :: Ptr () -> GodotM (Maybe Object)
 adoptReference pointer
-  | pointer == nullPtr = pure (borrowedObject pointer)
+  | pointer == nullPtr = pure Nothing
   | otherwise = withContext $ \ctx ->
-      Object pointer . Just <$> newHandle (handles ctx) pointer (unreference ctx)
+      Just . Object pointer . Just <$> newHandle (handles ctx) pointer (unreference ctx)
   where
     unreference ctx = do
       isLast <-
         runGodot ctx $
-          callMethodReturning "RefCounted" "unreference" 2240911060 (borrowedObject pointer) []
+          callMethodReturning "RefCounted" "unreference" 2240911060 (Object pointer Nothing) []
       when (toBool (isLast :: Word8)) $
         objectDestroy (interface ctx) pointer
 
@@ -377,8 +396,9 @@ withNodePathVariant ctx text action =
   withFromString ctx typeNodePath text $ \path ->
     withTypedVariant ctx typeNodePath path action
 
-withObjectVariant :: Context -> Object -> (Ptr () -> IO r) -> IO r
-withObjectVariant ctx object@(Object pointer _) action =
+withObjectVariant :: Context -> Maybe Object -> (Ptr () -> IO r) -> IO r
+withObjectVariant ctx Nothing action = withStorableVariant ctx typeObject nullPtr action
+withObjectVariant ctx (Just object@(Object pointer _)) action =
   withObject object $ \_ -> withStorableVariant ctx typeObject pointer action
 
 withOpaqueVariant :: forall a r. (Opaque a) => Context -> a -> (Ptr () -> IO r) -> IO r
@@ -421,9 +441,9 @@ peekNodePathVariant ctx =
   -- Constructor 3 is String(NodePath).
   peekTextVariant ctx typeNodePath (peekAsString ctx 3)
 
--- | A freed object reads as a null one. For a @RefCounted@ object the result
--- holds a reference of its own.
-peekObjectVariant :: Context -> Ptr () -> IO Object
+-- | A freed object reads as nothing, as a null one does. For a @RefCounted@
+-- object the result holds a reference of its own.
+peekObjectVariant :: Context -> Ptr () -> IO (Maybe Object)
 peekObjectVariant ctx variant = do
   let api = interface ctx
   -- The pointer stored in the Variant may be dangling, so look the object up.
@@ -432,9 +452,9 @@ peekObjectVariant ctx variant = do
 
 -- | Takes a reference of its own if the object at the pointer, which has to be
 -- alive or null, is @RefCounted@.
-retainObject :: Context -> Ptr () -> IO Object
+retainObject :: Context -> Ptr () -> IO (Maybe Object)
 retainObject ctx pointer
-  | pointer == nullPtr = pure (borrowedObject pointer)
+  | pointer == nullPtr = pure Nothing
   | otherwise = do
       let api = interface ctx
       tag <- stringName ctx "RefCounted" >>= classdbGetClassTag api
@@ -444,10 +464,10 @@ retainObject ctx pointer
         else do
           referenced <-
             runGodot ctx $
-              callMethodReturning "RefCounted" "reference" 2240911060 (borrowedObject pointer) []
+              callMethodReturning "RefCounted" "reference" 2240911060 (Object pointer Nothing) []
           if toBool (referenced :: Word8)
             then runGodot ctx (adoptReference pointer)
-            else pure (borrowedObject nullPtr)
+            else pure Nothing
 
 peekOpaqueVariant :: forall a. (Opaque a) => Context -> Ptr () -> IO a
 peekOpaqueVariant ctx variant = do
@@ -474,6 +494,10 @@ argBool value = argStorable (fromBool value :: Word8)
 argObject :: Object -> Arg
 argObject object@(Object pointer _) = Arg $ \action ->
   withObject object $ \_ -> with pointer (action . castPtr)
+
+-- | An object, or null for nothing.
+argNullableObject :: Maybe Object -> Arg
+argNullableObject = maybe (argStorable (nullPtr :: Ptr ())) argObject
 
 -- | A value of an opaque built-in type.
 argOpaque :: (Opaque a) => a -> Arg
@@ -520,25 +544,25 @@ methodBind ctx className method hash = do
         else atomicModifyIORef' (methodBinds ctx) $ \m ->
           (Map.insert (className, method) bind m, bind)
 
-ptrcall :: Context -> String -> String -> Int64 -> Object -> [Arg] -> Ptr () -> IO ()
+ptrcall :: Context -> String -> String -> Int64 -> Maybe Object -> [Arg] -> Ptr () -> IO ()
 ptrcall ctx className method hash object arguments result = do
   bind <- methodBind ctx className method hash
   withArgs arguments $ \array _ ->
-    withObject object $ \self ->
+    maybe ($ nullPtr) withObject object $ \self ->
       objectMethodBindPtrcall (interface ctx) bind self array result
 
 -- | Calls a class method that returns nothing. The class name, method name and
 -- hash come from @extension_api.json@.
 callMethod :: String -> String -> Int64 -> Object -> [Arg] -> GodotM ()
 callMethod className method hash object arguments = withContext $ \ctx ->
-  ptrcall ctx className method hash object arguments nullPtr
+  ptrcall ctx className method hash (Just object) arguments nullPtr
 
 -- | Calls a class method that returns a plain value.
 callMethodReturning ::
   (Storable r) => String -> String -> Int64 -> Object -> [Arg] -> GodotM r
 callMethodReturning className method hash object arguments = withContext $ \ctx ->
   alloca $ \result -> do
-    ptrcall ctx className method hash object arguments (castPtr result)
+    ptrcall ctx className method hash (Just object) arguments (castPtr result)
     peek result
 
 callBuiltin ::

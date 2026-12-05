@@ -23,6 +23,7 @@ common parallel
 library
   import:           warnings, parallel
   hs-source-dirs:   src
+  other-modules:    Godot.Object.Internal
   exposed-modules:
     Godot.Builtin.A
     Godot.Builtin.B

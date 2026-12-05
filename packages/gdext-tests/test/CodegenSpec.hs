@@ -36,9 +36,9 @@ fixture =
 render :: Api -> String
 render = either error id . renderTypes
 
--- | The smallest document the parser accepts.
-document :: Value
-document =
+-- | The smallest document the parser accepts, with the given classes.
+documentWith :: [Value] -> Value
+documentWith classes =
   object
     [ "header" .= object ["version_full_name" .= text "Godot", "precision" .= text "single"],
       "builtin_class_sizes"
@@ -51,7 +51,7 @@ document =
         .= [ named "Variant.Type" ["values" .= [named "TYPE_ARRAY" ["value" .= int 28]]],
              named "Variant.Operator" ["values" .= ([] :: [Value])]
            ],
-      "classes" .= ([] :: [Value]),
+      "classes" .= classes,
       "utility_functions" .= ([] :: [Value]),
       "singletons" .= ([] :: [Value])
     ]
@@ -61,15 +61,50 @@ document =
     text = id :: String -> String
     int = id :: Int -> Int
 
+-- | A class with a method whose arguments and result are objects, of which the
+-- first argument and the result are marked as never null.
+markedClass :: Value
+markedClass =
+  object
+    [ "name" .= text "Node",
+      "is_refcounted" .= False,
+      "is_instantiable" .= True,
+      "methods"
+        .= [ object
+               [ "name" .= text "pick",
+                 "hash" .= (1 :: Int),
+                 "is_virtual" .= False,
+                 "is_static" .= False,
+                 "is_vararg" .= False,
+                 "arguments"
+                   .= [ object ["type" .= text "Node", "meta" .= text "required"],
+                        object ["type" .= text "Node"],
+                        object ["type" .= text "int", "meta" .= text "int32"]
+                      ],
+                 "return_value" .= object ["type" .= text "Node", "meta" .= text "required"]
+               ]
+           ]
+    ]
+  where
+    text = id :: String -> String
+
 spec :: Spec
 spec = do
-  describe "parsing" $
+  describe "parsing" $ do
     it "reads the float_64 build configuration" $
-      case eitherDecode (encode document) of
+      case eitherDecode (encode (documentWith [])) of
         Left message -> expectationFailure message
         Right api -> do
           apiSizes api `shouldBe` [("Array", 8)]
           apiVariantTypes api `shouldBe` [("TYPE_ARRAY", 28)]
+
+    it "tells the objects which are marked as never null" $
+      case eitherDecode (encode (documentWith [markedClass])) of
+        Left message -> expectationFailure message
+        Right api -> do
+          let methods = concatMap classMethods (apiClasses api)
+          map methodArguments methods `shouldBe` [["required::Node", "Node", "int"]]
+          map methodReturn methods `shouldBe` [Just "required::Node"]
 
   describe "fieldPrefix" $
     it "lowers the leading capitals" $
@@ -77,6 +112,10 @@ spec = do
         `shouldBe` ["vector2", "aabb", "rid", "transform2D"]
 
   describe "renderTypes" $ do
+    it "does not export the constructor of objects, which could make a null one" $ do
+      render fixture `shouldSatisfy` isInfixOf "  ( Object,\n    borrowedObject,"
+      render fixture `shouldSatisfy` (not . isInfixOf "Object (..)")
+
     it "orders record fields by their offsets" $
       render fixture
         `shouldSatisfy` isInfixOf
@@ -114,7 +153,7 @@ spec = do
         `shouldSatisfy` either
           (const False)
           ( isInfixOf
-              "data Variant\n  = VariantNil\n  | VariantBool !Bool\n  | VariantString !String\n  | VariantVector2 !Vector2\n  | VariantObject !Object\n  | VariantArray !GArray\n"
+              "data Variant\n  = VariantNil\n  | VariantBool !Bool\n  | VariantString !String\n  | VariantVector2 !Vector2\n  | VariantObject !(Maybe Object)\n  | VariantArray !GArray\n"
           )
 
     it "reads and writes each kind of value in its own way" $ do
@@ -228,7 +267,7 @@ spec = do
 
     it "calls a static method without self, and passes enums, pointers and typed arrays" $ do
       classModule 'N'
-        `shouldSatisfy` isInfixOf "nodeMake :: Godot.Enums.N.NodeMode -> Ptr () -> GArray -> GodotM Object"
+        `shouldSatisfy` isInfixOf "nodeMake :: Godot.Enums.N.NodeMode -> Ptr () -> GArray -> GodotM (Maybe Object)"
       classModule 'N' `shouldSatisfy` isInfixOf "\"make\" 2 Nothing"
 
     it "leaves out the methods with a variable number of arguments" $
@@ -291,6 +330,49 @@ spec = do
     it "does not wrap the fixed arguments of a variadic function which are Variants" $
       either error id (renderUtility engine)
         `shouldSatisfy` isInfixOf "(map (V.argVariant ctx) ([a0] ++ rest))"
+  describe "objects" $ do
+    let marked =
+          engine
+            { apiClasses =
+                [ Class "Object" False True [] Nothing [],
+                  Class
+                    "Node"
+                    False
+                    True
+                    [ Method "pick" 1 ["required::Node", "Node"] (Just "required::Node") True False,
+                      Method "find" 2 [] (Just "Node") True False
+                    ]
+                    (Just "Object")
+                    [virtualMethod "_swap" ["required::Node", "Node"] (Just "required::Node")]
+                ],
+              apiSingletons = []
+            }
+        node = either error id (renderClasses marked) !! 13
+        virtuals = either error id (renderVirtuals marked) !! 13
+
+    it "can be nothing unless they are marked as never null" $ do
+      node `shouldSatisfy` isInfixOf "nodePick :: Object -> (Maybe Object) -> GodotM Object"
+      node `shouldSatisfy` isInfixOf "[C.argObject a0, C.argNullableObject a1]"
+      node `shouldSatisfy` isInfixOf "nodeFind :: GodotM (Maybe Object)"
+
+    it "checks a result which is marked" $ do
+      node `shouldSatisfy` isInfixOf "C.requireObject \"the result of nodePick\" =<< S.resultBorrowed"
+      node `shouldSatisfy` (not . isInfixOf "the result of nodeFind")
+
+    it "are typed the same in virtual methods, whose marked arguments are checked" $ do
+      virtuals `shouldSatisfy` isInfixOf "(Object -> (Maybe Object) -> GodotM Object)"
+      virtuals `shouldSatisfy` isInfixOf "a0 <- C.requireObject \"argument 0 of nodeVirtualSwap\" =<< S.argumentBorrowed arguments 0"
+      virtuals `shouldSatisfy` isInfixOf "a1 <- S.argumentBorrowed arguments 1"
+      virtuals `shouldSatisfy` isInfixOf "S.returnObject result . Just $ value"
+
+    it "are passed to a variadic function as Variants" $
+      either error id (renderUtility marked {apiUtilities = [Method "print" 6 ["required::Object"] Nothing True True]})
+        `shouldSatisfy` isInfixOf "([V.VariantObject (Just a0)] ++ rest)"
+
+    it "cannot be marked if they are not objects" $
+      renderUtility marked {apiUtilities = [Method "sin" 5 ["required::int"] Nothing True False]}
+        `shouldBe` Left "A required type which is not an object: int"
+
   describe "renderClassTags" $
     it "lists a class and its ancestors in the type of its value" $ do
       let tags = either error id (renderClassTags engine)
@@ -314,7 +396,7 @@ spec = do
       node `shouldSatisfy` isInfixOf "nodeVirtualProcess :: V.VirtualMethod (T.ObjectTag (T.NodeTag sub)) (Double -> GodotM ())"
 
     it "reads the arguments by their types" $ do
-      node `shouldSatisfy` isInfixOf "(Object -> Godot.Enums.N.NodeMode -> GodotM Bool)"
+      node `shouldSatisfy` isInfixOf "((Maybe Object) -> Godot.Enums.N.NodeMode -> GodotM Bool)"
       node `shouldSatisfy` isInfixOf "a0 <- S.argumentReference ctx arguments 0"
       node `shouldSatisfy` isInfixOf "a1 <- E.fromRaw <$> S.argumentStorable arguments 1"
 

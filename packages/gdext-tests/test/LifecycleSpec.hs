@@ -2,7 +2,7 @@ module LifecycleSpec (spec) where
 
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Foreign.Marshal.Alloc (alloca)
-import Foreign.Ptr (castPtr, nullPtr)
+import Foreign.Ptr (castPtr, nullPtr, plusPtr)
 import Foreign.Storable (peek, poke)
 import Godot.Core
 import Godot.Lifecycle
@@ -20,6 +20,10 @@ noting seen =
   where
     note text = liftIO (modifyIORef' seen (++ [text]))
 
+-- | An object for instances, none of whose methods call into the engine.
+dummy :: IO Object
+dummy = requireObject "a dummy" (borrowedObject (nullPtr `plusPtr` 1))
+
 -- | Calls the methods on a new instance, and returns what has run.
 run :: (IORef [String] -> Lifecycle Int) -> [String] -> IO [String]
 run lifecycle calls = do
@@ -27,7 +31,7 @@ run lifecycle calls = do
   let life = lifecycle seen
       virtuals = noting seen
   runGodot noEngine $ do
-    made <- createInstance life (borrowedObject nullPtr)
+    made <- liftIO dummy >>= createInstance life
     mapM_ (\name -> dispatch life virtuals name made nullPtr nullPtr) calls
   readIORef seen
 
@@ -53,7 +57,7 @@ spec = describe "Lifecycle" $ do
     seen <- newIORef []
     let life = AtReady (\_ -> fail "no")
         virtuals = noting seen
-    made <- runGodot noEngine (createInstance life (borrowedObject nullPtr))
+    made <- runGodot noEngine (liftIO dummy >>= createInstance life)
     runGodot noEngine (dispatch life virtuals "_ready" made nullPtr nullPtr) `shouldThrow` anyIOException
     runGodot noEngine (dispatch life virtuals "_process" made nullPtr nullPtr)
     readIORef seen `shouldReturn` []
@@ -86,6 +90,6 @@ result lifecycle virtuals = do
   alloca $ \pointer -> do
     poke pointer 100
     runGodot noEngine $ do
-      made <- createInstance life (borrowedObject nullPtr)
+      made <- liftIO dummy >>= createInstance life
       dispatch life virtuals "_answer" made nullPtr (castPtr pointer)
     peek pointer
