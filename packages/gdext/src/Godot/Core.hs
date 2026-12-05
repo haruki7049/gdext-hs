@@ -13,6 +13,7 @@ module Godot.Core
     freeContext,
     releasePendingValues,
     stringName,
+    cachedClassName,
 
     -- * Calling into the engine
     GodotM,
@@ -32,6 +33,7 @@ module Godot.Core
     adoptReference,
     NullObject (..),
     requireObject,
+    unsafeRetypeObject,
 
     -- * Arguments
     Arg (..),
@@ -99,7 +101,7 @@ import qualified GHC.Foreign as GHC
 import GHC.IO.Encoding (utf8)
 import Godot.Handle
 import Godot.Interface
-import Godot.Object.Internal (Object (..))
+import Godot.Object.Internal (Obj (..), unsafeRetypeObject)
 import Godot.Types
 
 data Context = Context
@@ -109,6 +111,8 @@ data Context = Context
     -- | Every @StringName@ created so far. They live as long as the context.
     names :: IORef (Map.Map String (Ptr ())),
     methodBinds :: IORef (Map.Map (String, String) (Ptr ())),
+    -- | The classes found by 'cachedClassName'
+    classNames :: IORef (Map.Map String String),
     -- | Every value which has to be released
     handles :: HandleStore
   }
@@ -183,6 +187,7 @@ newContext api libraryPtr =
   Context api libraryPtr
     <$> newIORef Map.empty
     <*> newIORef Map.empty
+    <*> newIORef Map.empty
     <*> newHandleStore
 
 -- | Releases every remaining value and frees the context.
@@ -212,6 +217,19 @@ stringName ctx text = do
         stringNameNewWithLatin1Chars (interface ctx) name chars 0
       atomicModifyIORef' (names ctx) $ \m -> (Map.insert text name m, name)
 
+-- | What the action finds for the class with the name, which it runs only the
+-- first time.
+cachedClassName :: String -> GodotM String -> GodotM String
+cachedClassName name find = do
+  ctx <- askContext
+  cached <- Map.lookup name <$> liftIO (readIORef (classNames ctx))
+  case cached of
+    Just found -> pure found
+    Nothing -> do
+      found <- find
+      liftIO (atomicModifyIORef' (classNames ctx) $ \m -> (Map.insert name found m, ()))
+      pure found
+
 -- Values ----------------------------------------------------------------------
 
 -- | A new, empty value of an opaque built-in type, such as an @Array@.
@@ -238,7 +256,7 @@ instance Exception NullObject where
 -- handled. Where there can be no object in normal use, handle 'Nothing',
 -- for example with @case@ or @maybe@. This is for an object without which
 -- the program cannot go on.
-requireObject :: String -> Maybe Object -> IO Object
+requireObject :: String -> Maybe (Obj c) -> IO (Obj c)
 requireObject what = maybe (throwIO (NullObject what)) pure
 
 -- | Instantiates an engine class derived from @RefCounted@.
@@ -267,10 +285,10 @@ constructObject className = withContext $ \ctx -> do
 
 -- | Frees an object which is not @RefCounted@. The object, and every other
 -- 'Object' referring to it, must not be used afterwards.
-destroyObject :: Object -> GodotM ()
-destroyObject (Object pointer Nothing) =
+destroyObject :: Obj c -> GodotM ()
+destroyObject (Obj pointer Nothing) =
   withContext $ \ctx -> objectDestroy (interface ctx) pointer
-destroyObject (Object _ (Just _)) =
+destroyObject (Obj _ (Just _)) =
   liftIO (ioError (userError "A RefCounted object is freed by releasing its references"))
 
 -- | The engine singleton with the name.
@@ -286,12 +304,12 @@ adoptReference :: Ptr () -> GodotM (Maybe Object)
 adoptReference pointer
   | pointer == nullPtr = pure Nothing
   | otherwise = withContext $ \ctx ->
-      Just . Object pointer . Just <$> newHandle (handles ctx) pointer (unreference ctx)
+      Just . Obj pointer . Just <$> newHandle (handles ctx) pointer (unreference ctx)
   where
     unreference ctx = do
       isLast <-
         runGodot ctx $
-          callMethodReturning "RefCounted" "unreference" 2240911060 (Object pointer Nothing) []
+          callMethodReturning "RefCounted" "unreference" 2240911060 (Obj pointer Nothing :: Object) []
       when (toBool (isLast :: Word8)) $
         objectDestroy (interface ctx) pointer
 
@@ -402,9 +420,9 @@ withNodePathVariant ctx text action =
   withFromString ctx typeNodePath text $ \path ->
     withTypedVariant ctx typeNodePath path action
 
-withObjectVariant :: Context -> Maybe Object -> (Ptr () -> IO r) -> IO r
+withObjectVariant :: Context -> Maybe (Obj c) -> (Ptr () -> IO r) -> IO r
 withObjectVariant ctx Nothing action = withStorableVariant ctx typeObject nullPtr action
-withObjectVariant ctx (Just object@(Object pointer _)) action =
+withObjectVariant ctx (Just object@(Obj pointer _)) action =
   withObject object $ \_ -> withStorableVariant ctx typeObject pointer action
 
 withOpaqueVariant :: forall a r. (Opaque a) => Context -> a -> (Ptr () -> IO r) -> IO r
@@ -470,7 +488,7 @@ retainObject ctx pointer
         else do
           referenced <-
             runGodot ctx $
-              callMethodReturning "RefCounted" "reference" 2240911060 (Object pointer Nothing) []
+              callMethodReturning "RefCounted" "reference" 2240911060 (Obj pointer Nothing :: Object) []
           if toBool (referenced :: Word8)
             then runGodot ctx (adoptReference pointer)
             else pure Nothing
@@ -497,12 +515,12 @@ argInt value = argStorable (fromIntegral value :: Int64)
 argBool :: Bool -> Arg
 argBool value = argStorable (fromBool value :: Word8)
 
-argObject :: Object -> Arg
-argObject object@(Object pointer _) = Arg $ \action ->
+argObject :: Obj c -> Arg
+argObject object@(Obj pointer _) = Arg $ \action ->
   withObject object $ \_ -> with pointer (action . castPtr)
 
 -- | An object, or null for nothing.
-argNullableObject :: Maybe Object -> Arg
+argNullableObject :: Maybe (Obj c) -> Arg
 argNullableObject = maybe (argStorable (nullPtr :: Ptr ())) argObject
 
 -- | A value of an opaque built-in type.
@@ -550,7 +568,7 @@ methodBind ctx className method hash = do
         else atomicModifyIORef' (methodBinds ctx) $ \m ->
           (Map.insert (className, method) bind m, bind)
 
-ptrcall :: Context -> String -> String -> Int64 -> Maybe Object -> [Arg] -> Ptr () -> IO ()
+ptrcall :: Context -> String -> String -> Int64 -> Maybe (Obj c) -> [Arg] -> Ptr () -> IO ()
 ptrcall ctx className method hash object arguments result = do
   bind <- methodBind ctx className method hash
   withArgs arguments $ \array _ ->
@@ -559,13 +577,13 @@ ptrcall ctx className method hash object arguments result = do
 
 -- | Calls a class method that returns nothing. The class name, method name and
 -- hash come from @extension_api.json@.
-callMethod :: String -> String -> Int64 -> Object -> [Arg] -> GodotM ()
+callMethod :: String -> String -> Int64 -> Obj c -> [Arg] -> GodotM ()
 callMethod className method hash object arguments = withContext $ \ctx ->
   ptrcall ctx className method hash (Just object) arguments nullPtr
 
 -- | Calls a class method that returns a plain value.
 callMethodReturning ::
-  (Storable r) => String -> String -> Int64 -> Object -> [Arg] -> GodotM r
+  (Storable r) => String -> String -> Int64 -> Obj c -> [Arg] -> GodotM r
 callMethodReturning className method hash object arguments = withContext $ \ctx ->
   alloca $ \result -> do
     ptrcall ctx className method hash (Just object) arguments (castPtr result)

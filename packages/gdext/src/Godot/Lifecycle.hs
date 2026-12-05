@@ -55,30 +55,31 @@ updateState :: Ref s -> (s -> (s, a)) -> GodotM a
 updateState (Ref cell) f =
   liftIO $ atomicModifyIORef' cell $ \state -> let (next, result) = f state in next `seq` (next, result)
 
--- | How the state of a new instance is made, given the engine object.
-data Lifecycle s
+-- | How the state of a new instance is made, given the engine object, which has
+-- the parent class @p@.
+data Lifecycle p s
   = -- | When the node is ready, in @_ready@, where its children can be made. For
     -- classes derived from @Node@. The state is made once, even if the node is
     -- ready again.
-    AtReady (Object -> GodotM s)
+    AtReady (Obj p -> GodotM s)
   | -- | When the object is created. For classes which are not nodes, which are
     -- never ready.
-    AtCreation (Object -> GodotM s)
+    AtCreation (Obj p -> GodotM s)
 
 -- | An implementation of a virtual method for a class derived from @p@.
 data Virtual p s = Virtual
   { virtualName :: String,
     -- | Writes the result of a call which does not reach the implementation
     virtualDefault :: Ptr () -> IO (),
-    virtualBody :: Body s
+    virtualBody :: Body p s
   }
 
 -- | A call, given the pointers to the arguments and the one for the result
 type Call = Ptr (Ptr ()) -> Ptr () -> GodotM ()
 
-data Body s
+data Body p s
   = OnState (Ref s -> Call)
-  | OnObject (Object -> Call)
+  | OnObject (Obj p -> Call)
 
 -- | Implements the method with a function which gets the state. It does not run
 -- before the state has been made, and never if making it has failed. A @_ready@
@@ -93,7 +94,7 @@ virtual method implementation =
 -- | Implements the method with a function which runs at any time, such as for
 -- @_enter_tree@, which comes before @_ready@. It gets the engine object instead
 -- of the state.
-beforeReady :: VirtualMethod p f -> (Object -> f) -> Virtual p s
+beforeReady :: VirtualMethod p f -> (Obj p -> f) -> Virtual p s
 beforeReady method implementation =
   Virtual
     (virtualMethodName method)
@@ -107,12 +108,12 @@ unsafeVirtual :: String -> (Ref s -> Ptr (Ptr ()) -> Ptr () -> GodotM ()) -> Vir
 unsafeVirtual name = Virtual name (\_ -> pure ()) . OnState
 
 -- | Like 'unsafeVirtual', but runs at any time, as 'beforeReady' does.
-unsafeBeforeReady :: String -> (Object -> Ptr (Ptr ()) -> Ptr () -> GodotM ()) -> Virtual p s
+unsafeBeforeReady :: String -> (Obj p -> Ptr (Ptr ()) -> Ptr () -> GodotM ()) -> Virtual p s
 unsafeBeforeReady name = Virtual name (\_ -> pure ()) . OnObject
 
-data Instance s = Instance Object (IORef (Maybe (Ref s)))
+data Instance p s = Instance (Obj p) (IORef (Maybe (Ref s)))
 
-createInstance :: Lifecycle s -> Object -> GodotM (Instance s)
+createInstance :: Lifecycle p s -> Obj p -> GodotM (Instance p s)
 createInstance lifecycle object = do
   first <- case lifecycle of
     AtReady _ -> pure Nothing
@@ -120,7 +121,7 @@ createInstance lifecycle object = do
   Instance object <$> liftIO (newIORef first)
 
 -- | The virtual methods which a class with these has to offer to the engine.
-methodNames :: Lifecycle s -> [Virtual p s] -> [String]
+methodNames :: Lifecycle p s -> [Virtual p s] -> [String]
 methodNames lifecycle virtuals = nub (made ++ map virtualName virtuals)
   where
     made = case lifecycle of
@@ -130,7 +131,7 @@ methodNames lifecycle virtuals = nub (made ++ map virtualName virtuals)
 -- | Runs the method with the name on the instance, given the pointers to the
 -- arguments and the one for the result. If several implement it, they run in
 -- their order, and the result of the last one counts.
-dispatch :: Lifecycle s -> [Virtual p s] -> String -> Instance s -> Ptr (Ptr ()) -> Ptr () -> GodotM ()
+dispatch :: Lifecycle p s -> [Virtual p s] -> String -> Instance p s -> Ptr (Ptr ()) -> Ptr () -> GodotM ()
 dispatch lifecycle virtuals name (Instance object cell) arguments result = do
   let matching = [implementation | implementation <- virtuals, virtualName implementation == name]
   -- First, so that there is a result even if an implementation does not run or fails

@@ -21,11 +21,11 @@ noting seen =
     note text = liftIO (modifyIORef' seen (++ [text]))
 
 -- | An object for instances, none of whose methods call into the engine.
-dummy :: IO Object
-dummy = requireObject "a dummy" (borrowedObject (nullPtr `plusPtr` 1))
+dummy :: IO (Obj ())
+dummy = unsafeRetypeObject <$> requireObject "a dummy" (borrowedObject (nullPtr `plusPtr` 1))
 
 -- | Calls the methods on a new instance, and returns what has run.
-run :: (IORef [String] -> Lifecycle Int) -> [String] -> IO [String]
+run :: (IORef [String] -> Lifecycle () Int) -> [String] -> IO [String]
 run lifecycle calls = do
   seen <- newIORef []
   let life = lifecycle seen
@@ -36,7 +36,7 @@ run lifecycle calls = do
   readIORef seen
 
 -- | A state of 10, noting when it is made.
-atReady :: IORef [String] -> Lifecycle Int
+atReady :: IORef [String] -> Lifecycle () Int
 atReady seen = AtReady (\_ -> liftIO (modifyIORef' seen (++ ["make"]) >> pure 10))
 
 spec :: Spec
@@ -84,7 +84,7 @@ answer =
     \implementation _ pointer -> implementation >>= liftIO . poke (castPtr pointer)
 
 -- | The result of a call of 'answer' on a new instance.
-result :: (IORef [String] -> Lifecycle Int) -> [Virtual () Int] -> IO Int
+result :: (IORef [String] -> Lifecycle () Int) -> [Virtual () Int] -> IO Int
 result lifecycle virtuals = do
   life <- lifecycle <$> newIORef []
   alloca $ \pointer -> do
