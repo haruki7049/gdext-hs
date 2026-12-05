@@ -423,6 +423,20 @@ spec = do
                 }
       rendered `shouldSatisfy` isInfixOf "-- | A pair.\ndata Vector2 = Vector2\n  { -- | The first.\n    vector2X :: !Float,"
 
+  describe "renderApi" $ do
+    let output = renderApi engine
+
+    it "imports and re-exports every other generated module" $
+      mapM_
+        ( \name -> do
+            output `shouldSatisfy` isInfixOf ("\nimport " ++ name ++ "\n")
+            output `shouldSatisfy` isInfixOf ("module " ++ name)
+        )
+        ["Godot.Types", "Godot.Variant", "Godot.Builtin.A", "Godot.Classes.Z", "Godot.Utility", "Godot.Enums.N", "Godot.ClassTags", "Godot.Singletons", "Godot.Virtuals.N"]
+
+    it "does not import itself" $
+      output `shouldSatisfy` (not . isInfixOf "import Godot.Api")
+
   describe "renderClassTags" $
     it "lists a class and its ancestors in the type of its value" $ do
       let tags = either error id (renderClassTags engine)
