@@ -85,7 +85,7 @@ data ClassSpec s = forall p. ClassSpec
   { className :: String,
     parentClass :: EngineClass p,
     -- | When and how the state of an instance is made
-    lifecycle :: Lifecycle s,
+    lifecycle :: Lifecycle p s,
     virtuals :: [Virtual p s]
   }
 
@@ -130,7 +130,7 @@ registerClass (ClassSpec registered base life implementations) = withContext $ \
       pointer <- classdbConstructObject2 api parent
       releasePendingValues ctx
       object <- requireObject ("new " ++ engineClassName base) (borrowedObject pointer)
-      made <- runGodot ctx (createInstance life object)
+      made <- runGodot ctx (createInstance life (unsafeRetypeObject object))
       stable <- newStablePtr made
       objectSetInstance api pointer name (castStablePtrToPtr stable)
       unless (notifyPostInitialize == 0) $

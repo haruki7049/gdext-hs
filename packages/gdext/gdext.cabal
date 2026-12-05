@@ -56,6 +56,7 @@ library
     Godot.Builtin.X
     Godot.Builtin.Y
     Godot.Builtin.Z
+    Godot.Cast
     Godot.Class
     Godot.Classes.A
     Godot.Classes.B
@@ -84,7 +85,9 @@ library
     Godot.Classes.Y
     Godot.Classes.Z
     Godot.ClassTags
+    Godot.ClassTypes
     Godot.Core
+    Godot.EngineClasses
     Godot.Enumeration
     Godot.Enums.A
     Godot.Enums.B
@@ -115,6 +118,32 @@ library
     Godot.Extension
     Godot.Handle
     Godot.Interface
+    Godot.Kinds.A
+    Godot.Kinds.B
+    Godot.Kinds.C
+    Godot.Kinds.D
+    Godot.Kinds.E
+    Godot.Kinds.F
+    Godot.Kinds.G
+    Godot.Kinds.H
+    Godot.Kinds.I
+    Godot.Kinds.J
+    Godot.Kinds.K
+    Godot.Kinds.L
+    Godot.Kinds.M
+    Godot.Kinds.N
+    Godot.Kinds.O
+    Godot.Kinds.P
+    Godot.Kinds.Q
+    Godot.Kinds.R
+    Godot.Kinds.S
+    Godot.Kinds.T
+    Godot.Kinds.U
+    Godot.Kinds.V
+    Godot.Kinds.W
+    Godot.Kinds.X
+    Godot.Kinds.Y
+    Godot.Kinds.Z
     Godot.Lifecycle
     Godot.Singletons
     Godot.Support
@@ -233,6 +262,34 @@ library
     Godot.Enums.Z
     Godot.Types
     Godot.ClassTags
+    Godot.ClassTypes
+    Godot.EngineClasses
+    Godot.Kinds.A
+    Godot.Kinds.B
+    Godot.Kinds.C
+    Godot.Kinds.D
+    Godot.Kinds.E
+    Godot.Kinds.F
+    Godot.Kinds.G
+    Godot.Kinds.H
+    Godot.Kinds.I
+    Godot.Kinds.J
+    Godot.Kinds.K
+    Godot.Kinds.L
+    Godot.Kinds.M
+    Godot.Kinds.N
+    Godot.Kinds.O
+    Godot.Kinds.P
+    Godot.Kinds.Q
+    Godot.Kinds.R
+    Godot.Kinds.S
+    Godot.Kinds.T
+    Godot.Kinds.U
+    Godot.Kinds.V
+    Godot.Kinds.W
+    Godot.Kinds.X
+    Godot.Kinds.Y
+    Godot.Kinds.Z
     Godot.Singletons
     Godot.Utility
     Godot.Variant

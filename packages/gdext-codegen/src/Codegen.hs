@@ -33,11 +33,14 @@ module Codegen
     renderSingletons,
     renderVirtuals,
     renderApi,
+    renderClassTypes,
+    renderEngineClasses,
+    renderKinds,
     fieldPrefix,
   )
 where
 
-import Control.Monad (filterM)
+import Control.Monad (filterM, zipWithM)
 import Data.Aeson
   ( FromJSON (..),
     Key,
@@ -409,6 +412,8 @@ generatedModules =
     ++ ["Godot" </> "Enums" </> [letter] ++ ".hs" | letter <- letters]
     ++ ["Godot" </> "ClassTags.hs", "Godot" </> "Singletons.hs"]
     ++ ["Godot" </> "Virtuals" </> [letter] ++ ".hs" | letter <- letters]
+    ++ ["Godot" </> "ClassTypes.hs", "Godot" </> "EngineClasses.hs"]
+    ++ ["Godot" </> "Kinds" </> [letter] ++ ".hs" | letter <- letters]
     ++ [apiModule]
 
 -- | The module which re-exports every other one of 'generatedModules'.
@@ -497,7 +502,7 @@ renderTypes api = do
   opaques <- mapM (renderOpaque api . builtinName) owned
   values <- mapM (renderPlain api . builtinName) plain
   let exports =
-        ["Object", "borrowedObject", "withObject", "Opaque (..)"]
+        ["Obj", "ObjectTag", "Object", "borrowedObject", "withObject", "Opaque (..)"]
           ++ [name ++ " (..)" | (name, _) <- apiLayouts api]
           ++ [typeName (builtinName b) ++ " (..)" | b <- plain]
           ++ [typeName (builtinName b) ++ " (..)" | b <- owned]
@@ -519,7 +524,7 @@ renderTypes api = do
       "import Foreign.Ptr (Ptr)",
       "import Foreign.Storable (Storable (..))",
       "import Godot.Handle (Handle, withHandle)",
-      "import Godot.Object.Internal (Object, borrowedObject, withObject)",
+      "import Godot.Object.Internal (Obj, Object, ObjectTag, borrowedObject, withObject)",
       ""
     ]
       ++ concat records
@@ -789,7 +794,8 @@ data Kind
   | -- | @String@, @StringName@ or @NodePath@
     Text String
   | AnyValue
-  | EngineObject Presence Ownership
+  | -- | An object of the class with the name
+    EngineObject Presence Ownership String
   | RawPointer
   | -- | An enumeration, with its qualified Haskell name
     Enumerated String
@@ -811,10 +817,10 @@ kindOf api name
   | name == "float" = Right (ByValue "Double")
   | name `elem` convertedTypes = Right (Text name)
   | name == "Variant" = Right AnyValue
-  | name == "Object" = Right (EngineObject Nullable Unknown)
+  | name == "Object" = Right (EngineObject Nullable Unknown name)
   | Just required <- stripPrefix requiredPrefix name =
       case kindOf api required of
-        Right (EngineObject _ ownership) -> Right (EngineObject Required ownership)
+        Right (EngineObject _ ownership cls) -> Right (EngineObject Required ownership cls)
         _ -> Left ("A required type which is not an object: " ++ required)
   | '*' `elem` name = Right RawPointer
   | Just enum <- stripPrefix "enum::" name = Enumerated <$> enumReference api enum
@@ -822,7 +828,7 @@ kindOf api name
   | "typedarray::" `isPrefixOf` name = Right (Owned "GArray")
   | "typeddictionary::" `isPrefixOf` name = Right (Owned "Dictionary")
   | cls : _ <- [c | c <- apiClasses api, className c == name] =
-      Right (EngineObject Nullable (if classIsRefCounted cls then Counted else Uncounted))
+      Right (EngineObject Nullable (if classIsRefCounted cls then Counted else Uncounted) name)
   | otherwise =
       case [b | b <- apiBuiltins api, builtinName b == name] of
         builtin : _
@@ -836,12 +842,35 @@ haskellType Boolean = "Bool"
 haskellType (ByValue name) = name
 haskellType (Text _) = "String"
 haskellType AnyValue = "Variant"
-haskellType (EngineObject Nullable _) = "(Maybe Object)"
-haskellType (EngineObject Required _) = "Object"
+haskellType (EngineObject Nullable _ cls) = "(Maybe " ++ objectType cls ++ ")"
+haskellType (EngineObject Required _ cls) = objectType cls
 haskellType RawPointer = "Ptr ()"
 haskellType (Enumerated name) = name
 haskellType (Flagged name) = "(E.Flags " ++ name ++ ")"
 haskellType (Owned name) = name
+
+-- | The type of an object which is of exactly the class, as far as is known.
+objectType :: String -> String
+objectType "Object" = "Object"
+objectType cls = "O." ++ cls
+
+-- | The type of an object of the class, or of one derived from it, where the
+-- variable of the type stands for the derived classes.
+derivedType :: Api -> String -> String -> Either String String
+derivedType api variable cls = do
+  chain <- if cls == "Object" then Right [cls] else ancestry api cls
+  Right ("(Obj " ++ classList "O." chain variable ++ ")")
+
+-- | The type of the parameter with the name: for an object, the classes derived
+-- from its class are accepted.
+parameterType :: Api -> String -> Kind -> Either String String
+parameterType api name kind = case kind of
+  EngineObject presence _ cls -> do
+    derived <- derivedType api ("s_" ++ name) cls
+    Right $ case presence of
+      Nullable -> "(Maybe " ++ derived ++ ")"
+      Required -> derived
+  _ -> Right (haskellType kind)
 
 -- | The expression which passes the variable as an argument.
 argumentOf :: Kind -> String -> String
@@ -852,8 +881,8 @@ argumentOf kind variable =
     Text "StringName" -> "C.argTemporaryStringName ctx " ++ variable
     Text name -> "C.arg" ++ name ++ " ctx " ++ variable
     AnyValue -> "V.argVariant ctx " ++ variable
-    EngineObject Nullable _ -> "C.argNullableObject " ++ variable
-    EngineObject Required _ -> "C.argObject " ++ variable
+    EngineObject Nullable _ _ -> "C.argNullableObject " ++ variable
+    EngineObject Required _ _ -> "C.argObject " ++ variable
     RawPointer -> "C.argStorable " ++ variable
     Enumerated _ -> "C.argStorable (E.toRaw " ++ variable ++ ")"
     Flagged _ -> "C.argStorable (E.flagsToRaw " ++ variable ++ ")"
@@ -873,9 +902,9 @@ resultOf destination kind call = reader ++ " (" ++ call ++ ")"
         Assigned -> "S.result" ++ name ++ " ctx"
         Constructed -> "S.constructed" ++ name ++ " ctx"
       Just AnyValue -> "S.resultVariant ctx"
-      Just (EngineObject _ Unknown) -> "S.resultObject ctx"
-      Just (EngineObject _ Counted) -> "S.resultOwned ctx"
-      Just (EngineObject _ Uncounted) -> "S.resultBorrowed"
+      Just (EngineObject _ Unknown _) -> "S.resultObject ctx"
+      Just (EngineObject _ Counted _) -> "S.resultOwned ctx"
+      Just (EngineObject _ Uncounted _) -> "S.resultBorrowed"
       Just RawPointer -> "S.resultStorable"
       Just (Enumerated _) -> "E.fromRaw <$> S.resultStorable"
       Just (Flagged _) -> "E.flagsFromRaw <$> S.resultStorable"
@@ -926,8 +955,9 @@ parametersOf :: Api -> [String] -> Either String ([(String, String)], [String])
 parametersOf api types = do
   kinds <- mapM (kindOf api) types
   let variables = ["a" ++ show i | i <- [0 :: Int ..]]
+  parameters <- zipWithM (parameterType api) variables kinds
   pure
-    ( zip variables (map haskellType kinds),
+    ( zip variables parameters,
       zipWith argumentOf kinds variables
     )
 
@@ -937,13 +967,15 @@ list items = "[" ++ intercalate ", " items ++ "]"
 -- | A function with a variable number of arguments takes all of them as
 -- Variants, the fixed ones included. Takes the types and the variables of the
 -- fixed ones.
-variadicArguments :: [String] -> [String] -> String
-variadicArguments types variables = "(map (V.argVariant ctx) " ++ variants ++ ")"
+variadicArguments :: Api -> [String] -> [String] -> String
+variadicArguments api types variables = "(map (V.argVariant ctx) " ++ variants ++ ")"
   where
     fixed = zipWith toVariant types variables
     toVariant "Variant" variable = variable
     toVariant t variable
-      | requiredPrefix `isPrefixOf` t = "V.VariantObject (Just " ++ variable ++ ")"
+      | requiredPrefix `isPrefixOf` t = "V.VariantObject (Just (C.unsafeRetypeObject " ++ variable ++ "))"
+      | t == "Object" || t `elem` map className (apiClasses api) =
+          "V.VariantObject (C.unsafeRetypeObject <$> " ++ variable ++ ")"
     toVariant t variable
       | "enum::" `isPrefixOf` t = "V.VariantInt (E.toRaw " ++ variable ++ ")"
       | "bitfield::" `isPrefixOf` t = "V.VariantInt (E.flagsToRaw " ++ variable ++ ")"
@@ -960,7 +992,7 @@ callableFunction api name self call m = do
   (typed, arguments) <- parametersOf api (methodArguments m)
   result <- mapM (kindOf api) (methodReturn m)
   let passed
-        | methodIsVararg m = variadicArguments (methodArguments m) (map fst typed)
+        | methodIsVararg m = variadicArguments api (methodArguments m) (map fst typed)
         | otherwise = list arguments
       extra = [("rest", "[Variant]") | methodIsVararg m]
   pure
@@ -1059,8 +1091,9 @@ builtinFunctions api builtin
           Just other -> do
             kind <- kindOf api other
             otherType <- variantType api other
+            rightParameter <- parameterType api "right" kind
             pure
-              ( [("right", haskellType kind)],
+              ( [("right", rightParameter)],
                 otherType,
                 "(Just (" ++ argumentOf kind "right" ++ "))",
                 capitalize other
@@ -1274,7 +1307,7 @@ classFunctions api cls = do
     name = className cls
 
     constructors =
-      [ Function ("new" ++ name) [] "Object" (Direct (construction ++ " " ++ show name)) []
+      [ Function ("new" ++ name) [] (objectType name) (Direct ("C.unsafeRetypeObject <$> " ++ construction ++ " " ++ show name)) []
       | classIsInstantiable cls
       ]
     construction
@@ -1285,19 +1318,22 @@ classFunctions api cls = do
       [ Function
           (fieldPrefix singleton ++ "Singleton")
           []
-          "Object"
-          (Direct ("C.singletonObject " ++ show singleton))
+          (objectType name)
+          (Direct ("C.unsafeRetypeObject <$> C.singletonObject " ++ show singleton))
           []
       | (singleton, singletonClass) <- apiSingletons api,
         singletonClass == name
       ]
 
-    methodFunction onSingleton m =
+    methodFunction onSingleton m = do
       let received = onSingleton && not (methodIsStatic m)
-          (self, selfExpression)
-            | methodIsStatic m = ([], "Nothing")
-            | otherwise = ([("self", if received then "receiver" else "Object")], "(Just self)")
-          call =
+      (self, selfExpression) <-
+        if methodIsStatic m
+          then pure ([], "Nothing")
+          else do
+            selfType <- if received then pure "receiver" else derivedType api "s_self" name
+            pure ([("self", selfType)], "(Just self)")
+      let call =
             unwords
               [ "S.classMethod ctx",
                 show name,
@@ -1305,10 +1341,10 @@ classFunctions api cls = do
                 show (methodHash m),
                 selfExpression
               ]
-       in (if received then fmap onReceiver else id)
-            ( documented ["method", name, methodName m]
-                <$> callableFunction api (fieldPrefix name ++ camelCase (methodName m)) self call m
-            )
+      (if received then fmap onReceiver else id)
+        ( documented ["method", name, methodName m]
+            <$> callableFunction api (fieldPrefix name ++ camelCase (methodName m)) self call m
+        )
 
     onReceiver function = case functionBody function of
       InContext expression -> function {functionBody = OnReceiver name expression}
@@ -1495,13 +1531,16 @@ renderSingletons api = do
   singletons <- mapM declaration (apiSingletons api)
   let exports =
         [receiverClass cls ++ " (..)" | cls <- classes]
-          ++ [singleton ++ " (..)" | (singleton, _) <- apiSingletons api]
+          ++ [standIn singleton ++ " (..)" | (singleton, _) <- apiSingletons api]
+  instances <- mapM receiver classes
   pure . unlines $
-    [ "-- | The singletons of the engine, to call their methods on.",
+    [ "{-# LANGUAGE FlexibleInstances #-}",
+      "",
+      "-- | The singletons of the engine, to call their methods on.",
       "--",
       "-- A method of the class of a singleton, or of an ancestor of that class,",
-      "-- takes an @Object@ as usual, or the name of the singleton, which stands",
-      "-- for its object.",
+      "-- takes an object as usual, or the value named after the singleton, such as",
+      "-- @InputSingleton@, which stands for its object.",
       "-- Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
       "-- Do not edit."
     ]
@@ -1513,20 +1552,24 @@ renderSingletons api = do
             "  )",
             "where",
             "",
+            "import qualified Godot.ClassTypes as O",
             "import qualified Godot.Core as C",
             ""
           ]
-            ++ concatMap receiver classes
+            ++ concat instances
             ++ concat singletons
   where
-    receiver cls =
-      [ "-- | What the methods of @" ++ cls ++ "@ can be called on.",
-        "class " ++ receiverClass cls ++ " receiver where",
-        "  " ++ receiverMethod cls ++ " :: receiver -> C.GodotM C.Object",
-        "",
-        "-- | As the engine does not type its objects, any of them is accepted."
-      ]
-        ++ instanceOf cls "C.Object" "pure"
+    standIn singleton = singleton ++ "Singleton"
+    receiver cls = do
+      chain <- ancestry api cls
+      pure $
+        [ "-- | What the methods of @" ++ cls ++ "@ can be called on.",
+          "class " ++ receiverClass cls ++ " receiver where",
+          "  " ++ receiverMethod cls ++ " :: receiver -> C.GodotM (C.Obj ())",
+          "",
+          "-- | The objects of the class and of those derived from it."
+        ]
+          ++ instanceOf cls ("(C.Obj " ++ classList "O." chain "sub" ++ ")") "pure . C.unsafeRetypeObject"
     instanceOf cls instanceType definition =
       [ "instance " ++ receiverClass cls ++ " " ++ instanceType ++ " where",
         "  " ++ receiverMethod cls ++ " = " ++ definition,
@@ -1535,13 +1578,13 @@ renderSingletons api = do
       ]
     declaration (singleton, singletonClass) = do
       classes <- ancestry api singletonClass
-      let object = "(\\_ -> C.singletonObject " ++ show singleton ++ ")"
+      let object = "(\\_ -> C.unsafeRetypeObject <$> C.singletonObject " ++ show singleton ++ ")"
       pure $
         [ "-- | Stands for the object of the singleton @" ++ singleton ++ "@.",
-          "data " ++ singleton ++ " = " ++ singleton,
+          "data " ++ standIn singleton ++ " = " ++ standIn singleton,
           ""
         ]
-          ++ concat [instanceOf cls singleton object | cls <- classes]
+          ++ concat [instanceOf cls (standIn singleton) object | cls <- classes]
 
 -- | Renders every module of 'generatedModules', in their order.
 renderBindings :: Api -> Either String [String]
@@ -1555,6 +1598,9 @@ renderBindings api = do
   tags <- renderClassTags api
   singletons <- renderSingletons api
   virtualModules <- renderVirtuals api
+  classTypes <- renderClassTypes api
+  engineClasses <- renderEngineClasses api
+  kinds <- renderKinds api
   -- The names have to be distinct across the modules too, as users combine them.
   allFunctions <-
     concat
@@ -1570,8 +1616,10 @@ renderBindings api = do
         ++ map receiverMethod receivers
         ++ map descriptionName described
         ++ map (classValue . className) (apiClasses api)
+        ++ map (conversion . className) (apiClasses api)
+        ++ concat [[kindFunction (className cls), kindTable (className cls)] | cls <- apiClasses api]
     )
-  pure ([types, variant] ++ builtins ++ classes ++ [utility] ++ enums ++ [tags, singletons] ++ virtualModules ++ [renderApi api])
+  pure ([types, variant] ++ builtins ++ classes ++ [utility] ++ enums ++ [tags, singletons] ++ virtualModules ++ [classTypes, engineClasses] ++ kinds ++ [renderApi api])
 
 -- Godot.Api -------------------------------------------------------------------
 
@@ -1628,6 +1676,57 @@ classList :: String -> [String] -> String -> String
 classList qualifier names end =
   foldr (\name rest -> "(" ++ qualifier ++ classTag name ++ " " ++ rest ++ ")") end names
 
+-- | The name of the function which takes an object to be of an ancestor class.
+conversion :: String -> String
+conversion name = "as" ++ name
+
+-- | Renders the module with the types of the classes. It only depends on the
+-- representation of objects, so every other module can import it.
+renderClassTypes :: Api -> Either String String
+renderClassTypes api = do
+  declarations <- mapM declaration (apiClasses api)
+  let exports =
+        concat [[classTag (className c), className c, conversion (className c)] | c <- apiClasses api]
+  pure . unlines $
+    [ "-- | The types of the objects of the classes of the engine.",
+      "-- Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
+      "-- Do not edit.",
+      "module Godot.ClassTypes",
+      "  ( " ++ intercalate ",\n    " exports,
+      "  )",
+      "where",
+      "",
+      "import Godot.Object.Internal (Obj, Object, ObjectTag, unsafeRetypeObject)",
+      ""
+    ]
+      ++ concat declarations
+  where
+    declaration cls = do
+      let name = className cls
+      chain <- ancestry api name
+      let function = conversion name
+      -- The root is declared with the representation of objects.
+      pure $
+        if name == "Object"
+          then
+            [ "-- | Any object as one of which only that is known.",
+              function ++ " :: Obj c -> Object",
+              function ++ " = unsafeRetypeObject",
+              ""
+            ]
+          else
+            commentFor api ["class", name]
+              ++ ["data " ++ classTag name ++ " sub", ""]
+              ++ commentFor api ["class", name]
+              ++ [ "type " ++ name ++ " = Obj " ++ classList "" chain "()",
+                   "",
+                   "-- | An object of @" ++ name ++ "@ or of a class derived from it as a @" ++ name ++ "@, such as",
+                   "-- for a list of objects of several classes.",
+                   function ++ " :: Obj " ++ classList "" chain "sub" ++ " -> " ++ name,
+                   function ++ " = unsafeRetypeObject",
+                   ""
+                 ]
+
 -- | Renders the module with every class as a parent.
 renderClassTags :: Api -> Either String String
 renderClassTags api = do
@@ -1635,7 +1734,8 @@ renderClassTags api = do
   let exports =
         concat [[classTag (className c), classValue (className c)] | c <- apiClasses api]
   pure . unlines $
-    [ "-- | The classes of the engine as parents of the classes of an extension.",
+    [ "-- | The classes of the engine as values, such as for the parent of a class of",
+      "-- an extension or for 'Godot.Cast.castTo'.",
       "-- Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
       "-- Do not edit.",
       "module Godot.ClassTags",
@@ -1643,6 +1743,7 @@ renderClassTags api = do
       "  )",
       "where",
       "",
+      "import Godot.ClassTypes",
       "import Godot.VirtualMethod (EngineClass, unsafeEngineClass)",
       ""
     ]
@@ -1653,12 +1754,124 @@ renderClassTags api = do
       names <- ancestry api name
       pure $
         commentFor api ["class", name]
-          ++ ["data " ++ classTag name ++ " sub", ""]
-          ++ commentFor api ["class", name]
           ++ [ classValue name ++ " :: EngineClass " ++ classList "" names "()",
                classValue name ++ " = unsafeEngineClass " ++ show name,
                ""
              ]
+
+-- Godot.EngineClasses and Godot.Kinds -----------------------------------------
+
+-- | Renders the module which tells the class of an object among those of the
+-- dump.
+renderEngineClasses :: Api -> Either String String
+renderEngineClasses api = do
+  depths <- mapM (\c -> (,) (className c) . length <$> ancestry api (className c)) (apiClasses api)
+  let deepestFirst = map fst (sortOn (negate . snd) depths)
+  pure . unlines $
+    [ "-- | The class of an object among those of the engine.",
+      "-- Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
+      "-- Do not edit.",
+      "module Godot.EngineClasses (engineClassOf) where",
+      "",
+      "import qualified Data.Set as Set",
+      "import Godot.Cast (resolveClass)",
+      "import Godot.Classes.C (classDBGetParentClass)",
+      "import Godot.Classes.O (objectGetClass, objectIsClass)",
+      "import qualified Godot.ClassTypes as O",
+      "import qualified Godot.Core as C",
+      "import Godot.Singletons (ClassDBSingleton (..))",
+      "",
+      "-- | The name of the class of the object, if the engine has described it in the",
+      "-- dump. Otherwise, as for a class of an extension, the name of its nearest",
+      "-- ancestor which is described.",
+      "engineClassOf :: C.Obj c -> C.GodotM String",
+      "engineClassOf object = do",
+      "  let any' = O.asObject object",
+      "  name <- objectGetClass any'",
+      "  C.cachedClassName name $",
+      "    resolveClass (`Set.member` known) (classDBGetParentClass ClassDBSingleton) (objectIsClass any') deepestFirst name",
+      "",
+      "known :: Set.Set String",
+      "known = Set.fromList deepestFirst",
+      "",
+      "-- | Every class, derived ones before their ancestors",
+      "deepestFirst :: [String]",
+      "deepestFirst =",
+      "  [ " ++ intercalate ",\n    " (map show deepestFirst),
+      "  ]"
+    ]
+
+kindType, kindFunction, kindTable :: String -> String
+kindType name = name ++ "Kind"
+kindFunction name = fieldPrefix name ++ "Kind"
+kindTable name = fieldPrefix name ++ "Kinds"
+
+-- | Renders the modules with the sum types of the classes which have derived
+-- ones, one for each of 'letters'.
+renderKinds :: Api -> Either String [String]
+renderKinds api = do
+  chains <- mapM (\c -> (,) (className c) <$> ancestry api (className c)) (apiClasses api)
+  let below name = [derived | (derived, chain) <- chains, derived /= name, name `elem` chain]
+  grouped <- mapM (\(name, chain) -> kind name chain (below name)) [c | c <- chains, not (null (below (fst c)))]
+  pure [kindModule letter [own | (name, own) <- grouped, map toUpper (take 1 name) == [letter]] | letter <- letters]
+  where
+    kind name chain derived = do
+      let sumType = kindType name
+          itself = sumType ++ "Itself"
+          constructor other = sumType ++ other
+          alternatives =
+            (itself ++ " !O." ++ name) : [constructor other ++ " !O." ++ other | other <- derived]
+          entries =
+            ["(" ++ show other ++ ", " ++ constructor other ++ " . C.unsafeRetypeObject)" | other <- derived]
+      pure
+        ( name,
+          ( [sumType ++ " (..)", kindFunction name],
+            [ "-- | What an object of @" ++ name ++ "@ is: of the class itself, or of one of those",
+              "-- derived from it.",
+              "data " ++ sumType,
+              "  = " ++ intercalate "\n  | " alternatives,
+              "",
+              "-- | Tells which class the object is of. A class which the dump of the engine",
+              "-- does not describe, such as one of an extension, counts as its nearest",
+              "-- ancestor which is described.",
+              kindFunction name ++ " :: C.Obj " ++ classList "O." chain "sub" ++ " -> C.GodotM " ++ sumType,
+              kindFunction name ++ " object = do",
+              "  name <- E.engineClassOf object",
+              "  pure $ case Map.lookup name " ++ kindTable name ++ " of",
+              "    Just make -> make (C.unsafeRetypeObject object)",
+              "    Nothing -> " ++ itself ++ " (C.unsafeRetypeObject object)",
+              "",
+              kindTable name ++ " :: Map.Map String (C.Obj () -> " ++ sumType ++ ")",
+              kindTable name ++ " =",
+              "  Map.fromList",
+              "    [ " ++ intercalate ",\n      " entries,
+              "    ]",
+              ""
+            ]
+          )
+        )
+    kindModule letter own =
+      let name = "Godot.Kinds." ++ [letter]
+       in unlines $
+            [ "-- | Sum types of the classes whose names start with " ++ [letter] ++ ".",
+              "-- Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
+              "-- Do not edit."
+            ]
+              ++ if null own
+                then ["module " ++ name ++ " () where"]
+                else
+                  [ "module " ++ name,
+                    "  ( " ++ intercalate ",\n    " (concatMap fst own),
+                    "  )",
+                    "where",
+                    "",
+                    "import qualified Data.Map.Strict as Map",
+                    "import qualified Godot.ClassTypes as O",
+                    "import qualified Godot.Core as C",
+                    "import qualified Godot.EngineClasses as E",
+                    ""
+                  ]
+                    ++ concatMap snd own
 
 -- | The description of a virtual method.
 data Description = Description
@@ -1696,7 +1909,7 @@ virtualDescriptions api cls = do
             [ "    " ++ variable ++ " <- " ++ checked index kind ++ argumentReader kind ++ " arguments " ++ show index
             | (index, variable, kind) <- zip3 [0 :: Int ..] variables kinds
             ]
-          checked index (EngineObject Required _) =
+          checked index (EngineObject Required _ _) =
             "C.requireObject " ++ show ("argument " ++ show index ++ " of " ++ name) ++ " =<< "
           checked _ _ = ""
       pure
@@ -1724,9 +1937,9 @@ virtualDescriptions api cls = do
       ByValue _ -> "S.argumentStorable"
       Text name -> "S.argument" ++ name ++ " ctx"
       AnyValue -> "S.argumentVariant ctx"
-      EngineObject _ Unknown -> "S.argumentObject ctx"
-      EngineObject _ Counted -> "S.argumentReference ctx"
-      EngineObject _ Uncounted -> "S.argumentBorrowed"
+      EngineObject _ Unknown _ -> "S.argumentObject ctx"
+      EngineObject _ Counted _ -> "S.argumentReference ctx"
+      EngineObject _ Uncounted _ -> "S.argumentBorrowed"
       RawPointer -> "S.argumentStorable"
       Enumerated _ -> "E.fromRaw <$> S.argumentStorable"
       Flagged _ -> "E.flagsFromRaw <$> S.argumentStorable"
@@ -1737,10 +1950,10 @@ virtualDescriptions api cls = do
       ByValue _ -> Right "S.returnStorable result"
       Text name -> Right ("S.return" ++ name ++ " ctx result")
       AnyValue -> Right "S.returnVariant ctx result"
-      EngineObject Nullable Counted -> Right "S.returnReference ctx result"
-      EngineObject Nullable _ -> Right "S.returnObject result"
-      EngineObject Required Counted -> Right "S.returnReference ctx result . Just $"
-      EngineObject Required _ -> Right "S.returnObject result . Just $"
+      EngineObject Nullable Counted _ -> Right "S.returnReference ctx result"
+      EngineObject Nullable _ _ -> Right "S.returnObject result"
+      EngineObject Required Counted _ -> Right "S.returnReference ctx result . Just $"
+      EngineObject Required _ _ -> Right "S.returnObject result . Just $"
       RawPointer -> Left "A pointer as a result"
       Enumerated _ -> Right "S.returnStorable result . E.toRaw $"
       Flagged _ -> Right "S.returnStorable result . E.flagsToRaw $"
@@ -1761,8 +1974,8 @@ virtualDescriptions api cls = do
       Just (ByValue name) -> stored name
       Just (Enumerated _) -> stored "Int64"
       Just (Flagged _) -> stored "Int64"
-      Just (EngineObject _ Unknown) -> stored "(Ptr ())"
-      Just (EngineObject _ Uncounted) -> stored "(Ptr ())"
+      Just (EngineObject _ Unknown _) -> stored "(Ptr ())"
+      Just (EngineObject _ Uncounted _) -> stored "(Ptr ())"
       _ -> "S.noDefault"
     stored name = "(S.defaultStorable (Proxy :: Proxy " ++ name ++ "))"
 
@@ -1780,7 +1993,8 @@ renderVirtuals api = do
       let name = "Godot.Virtuals." ++ [letter]
           signatures = concatMap descriptionSignature own
           types =
-            "Object"
+            "Obj"
+              : "Object"
               : [ typeName (builtinName b)
                 | b <- apiBuiltins api,
                   builtinName b `notElem` primitiveTypes ++ convertedTypes
@@ -1811,6 +2025,7 @@ renderVirtuals api = do
                     "import qualified Godot.Enumeration as E",
                     "import qualified Godot.Support as S",
                     "import Godot.Types (" ++ intercalate ", " types ++ ")",
+                    "import qualified Godot.ClassTypes as O",
                     "import Godot.Variant (Variant)",
                     "import qualified Godot.VirtualMethod as V"
                   ]
@@ -1851,6 +2066,7 @@ renderModule api name description functions =
             "import qualified Godot.Support as S",
             -- Only the types: their fields could clash with the functions.
             "import Godot.Types (" ++ intercalate ", " types ++ ")",
+            "import qualified Godot.ClassTypes as O",
             "import Godot.Variant (Variant)",
             "import qualified Godot.Variant as V",
             "import qualified Godot.Enumeration as E"
@@ -1866,7 +2082,8 @@ renderModule api name description functions =
     received = not (null [() | Function {functionBody = OnReceiver _ _} <- functions])
     signatureTypes = concat [functionResult f : map snd (functionParameters f) | f <- functions]
     types =
-      "Object"
+      "Obj"
+        : "Object"
         : [ typeName (builtinName b)
           | b <- apiBuiltins api,
             builtinName b `notElem` primitiveTypes ++ convertedTypes

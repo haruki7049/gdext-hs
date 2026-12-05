@@ -12,7 +12,7 @@ import Test.Hspec
 -- | A context for actions which do not call into the engine, none of whose
 -- fields is used.
 noEngine :: Context
-noEngine = Context unused unused unused unused unused
+noEngine = Context unused unused unused unused unused unused
   where
     unused :: a
     unused = error "There is no engine"

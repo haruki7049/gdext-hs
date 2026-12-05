@@ -123,8 +123,8 @@ spec = do
 
   describe "renderTypes" $ do
     it "does not export the constructor of objects, which could make a null one" $ do
-      render fixture `shouldSatisfy` isInfixOf "  ( Object,\n    borrowedObject,"
-      render fixture `shouldSatisfy` (not . isInfixOf "Object (..)")
+      render fixture `shouldSatisfy` isInfixOf "  ( Obj,\n    ObjectTag,\n    Object,\n    borrowedObject,"
+      render fixture `shouldSatisfy` (not . isInfixOf "Obj (..)")
 
     it "orders record fields by their offsets" $
       render fixture
@@ -252,7 +252,7 @@ spec = do
       rendered 'S' `shouldSatisfy` isInfixOf "sceneTreeMake :: GodotM ()"
       rendered 'S' `shouldSatisfy` isInfixOf "import qualified Godot.Singletons as R"
       rendered 'O' `shouldSatisfy` isInfixOf "objectGetClass :: (R.ObjectReceiver receiver) => receiver -> GodotM String"
-      rendered 'N' `shouldSatisfy` isInfixOf "nodeGetName :: Object -> GodotM String"
+      rendered 'N' `shouldSatisfy` isInfixOf "nodeGetName :: (Obj (O.ObjectTag (O.NodeTag s_self))) -> GodotM String"
       rendered 'N' `shouldSatisfy` (not . isInfixOf "Godot.Singletons")
 
     it "rejects two functions with the same name" $
@@ -264,9 +264,9 @@ spec = do
       length (either error id (renderClasses engine)) `shouldBe` 26
 
     it "constructs a class according to its reference counting" $ do
-      classModule 'N' `shouldSatisfy` isInfixOf "newNode =\n  C.constructObject \"Node\""
+      classModule 'N' `shouldSatisfy` isInfixOf "newNode :: GodotM O.Node\nnewNode =\n  C.unsafeRetypeObject <$> C.constructObject \"Node\""
       classModule 'R'
-        `shouldSatisfy` isInfixOf "newResource =\n  C.newRefCounted \"Resource\""
+        `shouldSatisfy` isInfixOf "newResource =\n  C.unsafeRetypeObject <$> C.newRefCounted \"Resource\""
       classModule 'S' `shouldSatisfy` (not . isInfixOf "newSceneTree")
 
     it "receives an object according to what is known about its class" $ do
@@ -277,7 +277,7 @@ spec = do
 
     it "calls a static method without self, and passes enums, pointers and typed arrays" $ do
       classModule 'N'
-        `shouldSatisfy` isInfixOf "nodeMake :: Godot.Enums.N.NodeMode -> Ptr () -> GArray -> GodotM (Maybe Object)"
+        `shouldSatisfy` isInfixOf "nodeMake :: Godot.Enums.N.NodeMode -> Ptr () -> GArray -> GodotM (Maybe O.Resource)"
       classModule 'N' `shouldSatisfy` isInfixOf "\"make\" 2 Nothing"
 
     it "leaves out the methods with a variable number of arguments" $
@@ -285,7 +285,7 @@ spec = do
 
     it "renders an accessor for a singleton" $
       classModule 'S'
-        `shouldSatisfy` isInfixOf "sceneTreeSingleton =\n  C.singletonObject \"SceneTree\""
+        `shouldSatisfy` isInfixOf "sceneTreeSingleton :: GodotM O.SceneTree\nsceneTreeSingleton =\n  C.unsafeRetypeObject <$> C.singletonObject \"SceneTree\""
 
     it "rejects two functions with the same name" $
       renderClasses engine {apiClasses = apiClasses engine ++ apiClasses engine}
@@ -327,7 +327,7 @@ spec = do
     it "passes enumerations and flags in the calls of classes" $ do
       let api = engine {apiClasses = [Class "Node" False True [Method "set" 1 ["bitfield::Mask"] (Just "enum::Mask") False False] Nothing []], apiSingletons = [], apiEnums = [resource]}
           node = either error id (renderClasses api) !! 13
-      node `shouldSatisfy` isInfixOf "nodeSet :: Object -> (E.Flags Godot.Enums.M.Mask) -> GodotM Godot.Enums.M.Mask"
+      node `shouldSatisfy` isInfixOf "nodeSet :: (Obj (O.NodeTag s_self)) -> (E.Flags Godot.Enums.M.Mask) -> GodotM Godot.Enums.M.Mask"
       node `shouldSatisfy` isInfixOf "E.fromRaw <$> S.resultStorable"
       node `shouldSatisfy` isInfixOf "C.argStorable (E.flagsToRaw a0)"
       node `shouldSatisfy` isInfixOf "import qualified Godot.Enums.M"
@@ -361,23 +361,23 @@ spec = do
         virtuals = either error id (renderVirtuals marked) !! 13
 
     it "can be nothing unless they are marked as never null" $ do
-      node `shouldSatisfy` isInfixOf "nodePick :: Object -> (Maybe Object) -> GodotM Object"
+      node `shouldSatisfy` isInfixOf "nodePick :: (Obj (O.ObjectTag (O.NodeTag s_a0))) -> (Maybe (Obj (O.ObjectTag (O.NodeTag s_a1)))) -> GodotM O.Node"
       node `shouldSatisfy` isInfixOf "[C.argObject a0, C.argNullableObject a1]"
-      node `shouldSatisfy` isInfixOf "nodeFind :: GodotM (Maybe Object)"
+      node `shouldSatisfy` isInfixOf "nodeFind :: GodotM (Maybe O.Node)"
 
     it "checks a result which is marked" $ do
       node `shouldSatisfy` isInfixOf "C.requireObject \"the result of nodePick\" =<< S.resultBorrowed"
       node `shouldSatisfy` (not . isInfixOf "the result of nodeFind")
 
     it "are typed the same in virtual methods, whose marked arguments are checked" $ do
-      virtuals `shouldSatisfy` isInfixOf "(Object -> (Maybe Object) -> GodotM Object)"
+      virtuals `shouldSatisfy` isInfixOf "(O.Node -> (Maybe O.Node) -> GodotM O.Node)"
       virtuals `shouldSatisfy` isInfixOf "a0 <- C.requireObject \"argument 0 of nodeVirtualSwap\" =<< S.argumentBorrowed arguments 0"
       virtuals `shouldSatisfy` isInfixOf "a1 <- S.argumentBorrowed arguments 1"
       virtuals `shouldSatisfy` isInfixOf "S.returnObject result . Just $ value"
 
     it "are passed to a variadic function as Variants" $
       either error id (renderUtility marked {apiUtilities = [Method "print" 6 ["required::Object"] Nothing True True]})
-        `shouldSatisfy` isInfixOf "([V.VariantObject (Just a0)] ++ rest)"
+        `shouldSatisfy` isInfixOf "([V.VariantObject (Just (C.unsafeRetypeObject a0))] ++ rest)"
 
     it "cannot be marked if they are not objects" $
       renderUtility marked {apiUtilities = [Method "sin" 5 ["required::int"] Nothing True False]}
@@ -407,8 +407,10 @@ spec = do
 
     it "comment the types of classes and their values, naming other classes" $ do
       let tags = either error id (renderClassTags api)
-      tags `shouldSatisfy` isInfixOf "-- | A @Resource@ user.\ndata NodeTag sub"
       tags `shouldSatisfy` isInfixOf "-- | A @Resource@ user.\nnodeClass ::"
+      let types = either error id (renderClassTypes api)
+      types `shouldSatisfy` isInfixOf "-- | A @Resource@ user.\ndata NodeTag sub"
+      types `shouldSatisfy` isInfixOf "-- | A @Resource@ user.\ntype Node = Obj"
 
     it "comment the values of enumerations" $
       letter renderEnums 'N' `shouldSatisfy` isInfixOf "data NodeMode\n  = -- | The first.\n    NodeModeA\n"
@@ -437,20 +439,46 @@ spec = do
     it "does not import itself" $
       output `shouldSatisfy` (not . isInfixOf "import Godot.Api")
 
+  describe "renderClassTypes" $ do
+    let types = either error id (renderClassTypes engine)
+
+    it "stands for each class and its ancestors with a type" $ do
+      types `shouldSatisfy` isInfixOf "type Node = Obj (ObjectTag (NodeTag ()))"
+      types `shouldSatisfy` (not . isInfixOf "type Object =")
+
+    it "takes objects of derived classes as ones of a class" $ do
+      types `shouldSatisfy` isInfixOf "asNode :: Obj (ObjectTag (NodeTag sub)) -> Node"
+      types `shouldSatisfy` isInfixOf "asObject :: Obj c -> Object"
+
+  describe "renderKinds" $ do
+    let kinds = either error id (renderKinds engine)
+        of' letter = kinds !! (fromEnum letter - fromEnum 'A')
+
+    it "has a sum type for a class with derived ones, which lists them all" $ do
+      of' 'O' `shouldSatisfy` isInfixOf "data ObjectKind\n  = ObjectKindItself !O.Object\n  | ObjectKindNode !O.Node\n  | ObjectKindResource !O.Resource\n  | ObjectKindSceneTree !O.SceneTree"
+      of' 'O' `shouldSatisfy` isInfixOf "objectKind :: C.Obj (O.ObjectTag sub) -> C.GodotM ObjectKind"
+
+    it "has none for a class without derived ones" $
+      of' 'N' `shouldSatisfy` isInfixOf "module Godot.Kinds.N () where"
+
+  describe "renderEngineClasses" $
+    it "lists derived classes before their ancestors" $
+      either error id (renderEngineClasses engine)
+        `shouldSatisfy` isInfixOf "deepestFirst =\n  [ \"Node\",\n    \"Resource\",\n    \"SceneTree\",\n    \"Object\"\n  ]"
+
   describe "renderClassTags" $
     it "lists a class and its ancestors in the type of its value" $ do
       let tags = either error id (renderClassTags engine)
-      tags `shouldSatisfy` isInfixOf "data NodeTag sub"
       tags `shouldSatisfy` isInfixOf "nodeClass :: EngineClass (ObjectTag (NodeTag ()))\nnodeClass = unsafeEngineClass \"Node\""
 
   describe "renderSingletons" $
     it "names each singleton, which stands for its class and the ancestors" $ do
       let singletons = either error id (renderSingletons engine)
-      singletons `shouldSatisfy` isInfixOf "data SceneTree = SceneTree"
-      singletons `shouldSatisfy` isInfixOf "class SceneTreeReceiver receiver where\n  sceneTreeReceiver :: receiver -> C.GodotM C.Object"
-      singletons `shouldSatisfy` isInfixOf "instance SceneTreeReceiver C.Object where\n  sceneTreeReceiver = pure"
-      singletons `shouldSatisfy` isInfixOf "instance SceneTreeReceiver SceneTree where\n  sceneTreeReceiver = (\\_ -> C.singletonObject \"SceneTree\")"
-      singletons `shouldSatisfy` isInfixOf "instance ObjectReceiver SceneTree where"
+      singletons `shouldSatisfy` isInfixOf "data SceneTreeSingleton = SceneTreeSingleton"
+      singletons `shouldSatisfy` isInfixOf "class SceneTreeReceiver receiver where\n  sceneTreeReceiver :: receiver -> C.GodotM (C.Obj ())"
+      singletons `shouldSatisfy` isInfixOf "instance SceneTreeReceiver (C.Obj (O.ObjectTag (O.SceneTreeTag sub))) where\n  sceneTreeReceiver = pure . C.unsafeRetypeObject"
+      singletons `shouldSatisfy` isInfixOf "instance SceneTreeReceiver SceneTreeSingleton where\n  sceneTreeReceiver = (\\_ -> C.unsafeRetypeObject <$> C.singletonObject \"SceneTree\")"
+      singletons `shouldSatisfy` isInfixOf "instance ObjectReceiver SceneTreeSingleton where"
       singletons `shouldSatisfy` (not . isInfixOf "NodeReceiver")
 
   describe "renderVirtuals" $ do
@@ -460,7 +488,7 @@ spec = do
       node `shouldSatisfy` isInfixOf "nodeVirtualProcess :: V.VirtualMethod (T.ObjectTag (T.NodeTag sub)) (Double -> GodotM ())"
 
     it "reads the arguments by their types" $ do
-      node `shouldSatisfy` isInfixOf "((Maybe Object) -> Godot.Enums.N.NodeMode -> GodotM Bool)"
+      node `shouldSatisfy` isInfixOf "((Maybe O.Resource) -> Godot.Enums.N.NodeMode -> GodotM Bool)"
       node `shouldSatisfy` isInfixOf "a0 <- S.argumentReference ctx arguments 0"
       node `shouldSatisfy` isInfixOf "a1 <- E.fromRaw <$> S.argumentStorable arguments 1"
 
