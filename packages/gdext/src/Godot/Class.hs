@@ -129,7 +129,7 @@ registerClass (ClassSpec registered base life implementations) = withContext $ \
     guarded "create_instance" nullPtr $ do
       pointer <- classdbConstructObject2 api parent
       releasePendingValues ctx
-      let object = borrowedObject pointer
+      object <- requireObject ("new " ++ engineClassName base) (borrowedObject pointer)
       made <- runGodot ctx (createInstance life object)
       stable <- newStablePtr made
       objectSetInstance api pointer name (castStablePtrToPtr stable)

@@ -75,7 +75,6 @@ where
 
 import Control.Exception (bracket_)
 import Data.Int (Int64)
-import Data.Maybe (fromMaybe)
 import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
 import Foreign.C.Types (CInt)
@@ -107,8 +106,7 @@ method ctx variantType name hash self arguments destination =
 -- | A method of an engine class. A static method has no self.
 classMethod ::
   Context -> String -> String -> Int64 -> Maybe Object -> [Arg] -> Invocation
-classMethod ctx className name hash self =
-  ptrcall ctx className name hash (fromMaybe (borrowedObject nullPtr) self)
+classMethod = ptrcall
 
 -- | A utility function of the engine.
 utilityFunction :: Context -> String -> Int64 -> [Arg] -> Invocation
@@ -264,16 +262,16 @@ constructedOpaque ctx invoke = do
 
 -- | An object of which it is only known that it is an @Object@: if it turns out
 -- to be @RefCounted@, a reference of its own is taken.
-resultObject :: Context -> Invocation -> IO Object
+resultObject :: Context -> Invocation -> IO (Maybe Object)
 resultObject ctx invoke = resultPointer invoke >>= retainObject ctx
 
 -- | An object which comes with a reference, as methods return the @RefCounted@
 -- classes.
-resultOwned :: Context -> Invocation -> IO Object
+resultOwned :: Context -> Invocation -> IO (Maybe Object)
 resultOwned ctx invoke = resultPointer invoke >>= runGodot ctx . adoptReference
 
 -- | An object of a class which is not @RefCounted@.
-resultBorrowed :: Invocation -> IO Object
+resultBorrowed :: Invocation -> IO (Maybe Object)
 resultBorrowed invoke = borrowedObject <$> resultPointer invoke
 
 resultPointer :: Invocation -> IO (Ptr ())
@@ -321,15 +319,15 @@ argumentVariant :: Context -> Ptr (Ptr ()) -> Int -> IO Variant
 argumentVariant ctx arguments index = argumentPointer arguments index >>= peekVariant ctx
 
 -- | An object of which it is only known that it is an @Object@.
-argumentObject :: Context -> Ptr (Ptr ()) -> Int -> IO Object
+argumentObject :: Context -> Ptr (Ptr ()) -> Int -> IO (Maybe Object)
 argumentObject ctx arguments index = argumentStorable arguments index >>= retainObject ctx
 
 -- | An object of a class which is not @RefCounted@.
-argumentBorrowed :: Ptr (Ptr ()) -> Int -> IO Object
+argumentBorrowed :: Ptr (Ptr ()) -> Int -> IO (Maybe Object)
 argumentBorrowed arguments index = borrowedObject <$> argumentStorable arguments index
 
 -- | An object of a @RefCounted@ class, which is passed as a reference.
-argumentReference :: Context -> Ptr (Ptr ()) -> Int -> IO Object
+argumentReference :: Context -> Ptr (Ptr ()) -> Int -> IO (Maybe Object)
 argumentReference ctx arguments index =
   argumentPointer arguments index >>= refGetObject (interface ctx) >>= retainObject ctx
 
@@ -376,12 +374,14 @@ returnVariant ctx result value =
     variantDestroy (interface ctx) result
     variantNewCopy (interface ctx) result source
 
-returnObject :: Ptr () -> Object -> IO ()
-returnObject result object = withObject object (returnStorable result)
+returnObject :: Ptr () -> Maybe Object -> IO ()
+returnObject result = maybe (returnStorable result (nullPtr :: Ptr ())) (`withObject` returnStorable result)
 
 -- | The engine takes a reference of its own.
-returnReference :: Context -> Ptr () -> Object -> IO ()
-returnReference ctx result object = withObject object (refSetObject (interface ctx) result)
+returnReference :: Context -> Ptr () -> Maybe Object -> IO ()
+returnReference ctx result = maybe (set nullPtr) (`withObject` set)
+  where
+    set = refSetObject (interface ctx) result
 
 returnOpaque :: forall a. (Opaque a) => Context -> Ptr () -> a -> IO ()
 returnOpaque ctx result value =

@@ -241,7 +241,7 @@ instance FromJSON Class where
           <$> method .: "name"
           <*> method .: "hash"
           <*> argumentTypes method
-          <*> (method .:? "return_value" >>= traverse (.: "type"))
+          <*> (method .:? "return_value" >>= traverse spelledType)
           <*> method .: "is_static"
           <*> method .: "is_vararg"
 
@@ -260,7 +260,19 @@ instance FromJSON Utility where
         <*> o .: "is_vararg"
 
 argumentTypes :: Object -> Parser [String]
-argumentTypes o = o .:? "arguments" .!= [] >>= mapM (.: "type")
+argumentTypes o = o .:? "arguments" .!= [] >>= mapM spelledType
+
+-- | The type of an argument or a result, as 'kindOf' reads it. The dump marks
+-- the objects which must not be null.
+spelledType :: Object -> Parser String
+spelledType o = do
+  name <- o .: "type"
+  meta <- o .:? "meta"
+  pure (if meta == Just ("required" :: String) then requiredPrefix ++ name else name)
+
+-- | What 'spelledType' puts before the type of an object which must not be null.
+requiredPrefix :: String
+requiredPrefix = "required::"
 
 instance FromJSON Api where
   parseJSON = withObject "extension API" $ \o -> do
@@ -410,7 +422,7 @@ renderTypes api = do
   opaques <- mapM (renderOpaque api . builtinName) owned
   values <- mapM (renderPlain api . builtinName) plain
   let exports =
-        ["Object (..)", "borrowedObject", "withObject", "Opaque (..)"]
+        ["Object", "borrowedObject", "withObject", "Opaque (..)"]
           ++ [name ++ " (..)" | (name, _) <- apiLayouts api]
           ++ [typeName (builtinName b) ++ " (..)" | b <- plain]
           ++ [typeName (builtinName b) ++ " (..)" | b <- owned]
@@ -432,32 +444,13 @@ renderTypes api = do
       "import Foreign.Ptr (Ptr)",
       "import Foreign.Storable (Storable (..))",
       "import Godot.Handle (Handle, withHandle)",
+      "import Godot.Object.Internal (Object, borrowedObject, withObject)",
       ""
     ]
-      ++ objectDeclarations
       ++ concat records
       ++ concat values
       ++ opaqueClass
       ++ concat opaques
-
-objectDeclarations :: [String]
-objectDeclarations =
-  [ "-- | An engine object. For a @RefCounted@ object it can also hold the",
-    "-- reference, which is given back once the value is no longer used.",
-    "data Object = Object !(Ptr ()) !(Maybe Handle)",
-    "",
-    "-- | An object whose lifetime is managed elsewhere.",
-    "borrowedObject :: Ptr () -> Object",
-    "borrowedObject pointer = Object pointer Nothing",
-    "",
-    "-- | Gives access to the object, whose reference is held until the action",
-    "-- returns.",
-    "withObject :: Object -> (Ptr () -> IO r) -> IO r",
-    "withObject (Object pointer Nothing) action = action pointer",
-    "withObject (Object pointer (Just handle)) action =",
-    "  withHandle handle (\\_ -> action pointer)",
-    ""
-  ]
 
 -- | A type with a fixed layout: a record with a 'Storable' instance.
 renderRecord :: Api -> (String, [Member]) -> Either String [String]
@@ -572,7 +565,7 @@ alternative api (key, number)
   | key == "TYPE_OBJECT" =
       build
         "Object"
-        (Just "Object")
+        (Just "(Maybe Object)")
         "withObjectVariant ctx x action"
         "VariantObject <$> peekObjectVariant ctx variant"
   | otherwise = do
@@ -711,7 +704,7 @@ data Kind
   | -- | @String@, @StringName@ or @NodePath@
     Text String
   | AnyValue
-  | EngineObject Ownership
+  | EngineObject Presence Ownership
   | RawPointer
   | -- | An enumeration, with its qualified Haskell name
     Enumerated String
@@ -719,6 +712,9 @@ data Kind
     Flagged String
   | -- | An opaque type, with its Haskell name
     Owned String
+
+-- | Whether there can be no object
+data Presence = Nullable | Required
 
 -- | What is known about the reference counting of an object
 data Ownership = Unknown | Counted | Uncounted
@@ -730,14 +726,18 @@ kindOf api name
   | name == "float" = Right (ByValue "Double")
   | name `elem` convertedTypes = Right (Text name)
   | name == "Variant" = Right AnyValue
-  | name == "Object" = Right (EngineObject Unknown)
+  | name == "Object" = Right (EngineObject Nullable Unknown)
+  | Just required <- stripPrefix requiredPrefix name =
+      case kindOf api required of
+        Right (EngineObject _ ownership) -> Right (EngineObject Required ownership)
+        _ -> Left ("A required type which is not an object: " ++ required)
   | '*' `elem` name = Right RawPointer
   | Just enum <- stripPrefix "enum::" name = Enumerated <$> enumReference api enum
   | Just field <- stripPrefix "bitfield::" name = Flagged <$> enumReference api field
   | "typedarray::" `isPrefixOf` name = Right (Owned "GArray")
   | "typeddictionary::" `isPrefixOf` name = Right (Owned "Dictionary")
   | cls : _ <- [c | c <- apiClasses api, className c == name] =
-      Right (EngineObject (if classIsRefCounted cls then Counted else Uncounted))
+      Right (EngineObject Nullable (if classIsRefCounted cls then Counted else Uncounted))
   | otherwise =
       case [b | b <- apiBuiltins api, builtinName b == name] of
         builtin : _
@@ -751,7 +751,8 @@ haskellType Boolean = "Bool"
 haskellType (ByValue name) = name
 haskellType (Text _) = "String"
 haskellType AnyValue = "Variant"
-haskellType (EngineObject _) = "Object"
+haskellType (EngineObject Nullable _) = "(Maybe Object)"
+haskellType (EngineObject Required _) = "Object"
 haskellType RawPointer = "Ptr ()"
 haskellType (Enumerated name) = name
 haskellType (Flagged name) = "(E.Flags " ++ name ++ ")"
@@ -766,7 +767,8 @@ argumentOf kind variable =
     Text "StringName" -> "C.argTemporaryStringName ctx " ++ variable
     Text name -> "C.arg" ++ name ++ " ctx " ++ variable
     AnyValue -> "V.argVariant ctx " ++ variable
-    EngineObject _ -> "C.argObject " ++ variable
+    EngineObject Nullable _ -> "C.argNullableObject " ++ variable
+    EngineObject Required _ -> "C.argObject " ++ variable
     RawPointer -> "C.argStorable " ++ variable
     Enumerated _ -> "C.argStorable (E.toRaw " ++ variable ++ ")"
     Flagged _ -> "C.argStorable (E.flagsToRaw " ++ variable ++ ")"
@@ -786,9 +788,9 @@ resultOf destination kind call = reader ++ " (" ++ call ++ ")"
         Assigned -> "S.result" ++ name ++ " ctx"
         Constructed -> "S.constructed" ++ name ++ " ctx"
       Just AnyValue -> "S.resultVariant ctx"
-      Just (EngineObject Unknown) -> "S.resultObject ctx"
-      Just (EngineObject Counted) -> "S.resultOwned ctx"
-      Just (EngineObject Uncounted) -> "S.resultBorrowed"
+      Just (EngineObject _ Unknown) -> "S.resultObject ctx"
+      Just (EngineObject _ Counted) -> "S.resultOwned ctx"
+      Just (EngineObject _ Uncounted) -> "S.resultBorrowed"
       Just RawPointer -> "S.resultStorable"
       Just (Enumerated _) -> "E.fromRaw <$> S.resultStorable"
       Just (Flagged _) -> "E.flagsFromRaw <$> S.resultStorable"
@@ -856,6 +858,8 @@ variadicArguments types variables = "(map (V.argVariant ctx) " ++ variants ++ ")
     fixed = zipWith toVariant types variables
     toVariant "Variant" variable = variable
     toVariant t variable
+      | requiredPrefix `isPrefixOf` t = "V.VariantObject (Just " ++ variable ++ ")"
+    toVariant t variable
       | "enum::" `isPrefixOf` t = "V.VariantInt (E.toRaw " ++ variable ++ ")"
       | "bitfield::" `isPrefixOf` t = "V.VariantInt (E.flagsToRaw " ++ variable ++ ")"
     toVariant t variable = "V.Variant" ++ capitalize t ++ " " ++ variable
@@ -879,8 +883,13 @@ callableFunction api name self call m = do
         name
         (self ++ typed ++ extra)
         (maybe "()" haskellType result)
-        (InContext (resultOf Assigned result (call ++ " " ++ passed)))
+        (InContext (checked (resultOf Assigned result (call ++ " " ++ passed))))
     )
+  where
+    checked expression
+      | maybe False (requiredPrefix `isPrefixOf`) (methodReturn m) =
+          "C.requireObject " ++ show ("the result of " ++ name) ++ " =<< " ++ expression
+      | otherwise = expression
 
 -- | The functions of one built-in type. Haskell has the numbers and booleans
 -- already, so of the primitive types only the operators whose other operand is
@@ -1546,9 +1555,12 @@ virtualDescriptions api cls = do
           variables = ["a" ++ show i | i <- [0 .. length kinds - 1]]
           implementation = intercalate " -> " (map haskellType kinds ++ ["GodotM " ++ maybe "()" haskellType result])
           reads' =
-            [ "    " ++ variable ++ " <- " ++ argumentReader kind ++ " arguments " ++ show index
+            [ "    " ++ variable ++ " <- " ++ checked index kind ++ argumentReader kind ++ " arguments " ++ show index
             | (index, variable, kind) <- zip3 [0 :: Int ..] variables kinds
             ]
+          checked index (EngineObject Required _) =
+            "C.requireObject " ++ show ("argument " ++ show index ++ " of " ++ name) ++ " =<< "
+          checked _ _ = ""
       pure
         ( Description
             name
@@ -1573,9 +1585,9 @@ virtualDescriptions api cls = do
       ByValue _ -> "S.argumentStorable"
       Text name -> "S.argument" ++ name ++ " ctx"
       AnyValue -> "S.argumentVariant ctx"
-      EngineObject Unknown -> "S.argumentObject ctx"
-      EngineObject Counted -> "S.argumentReference ctx"
-      EngineObject Uncounted -> "S.argumentBorrowed"
+      EngineObject _ Unknown -> "S.argumentObject ctx"
+      EngineObject _ Counted -> "S.argumentReference ctx"
+      EngineObject _ Uncounted -> "S.argumentBorrowed"
       RawPointer -> "S.argumentStorable"
       Enumerated _ -> "E.fromRaw <$> S.argumentStorable"
       Flagged _ -> "E.flagsFromRaw <$> S.argumentStorable"
@@ -1586,8 +1598,10 @@ virtualDescriptions api cls = do
       ByValue _ -> Right "S.returnStorable result"
       Text name -> Right ("S.return" ++ name ++ " ctx result")
       AnyValue -> Right "S.returnVariant ctx result"
-      EngineObject Counted -> Right "S.returnReference ctx result"
-      EngineObject _ -> Right "S.returnObject result"
+      EngineObject Nullable Counted -> Right "S.returnReference ctx result"
+      EngineObject Nullable _ -> Right "S.returnObject result"
+      EngineObject Required Counted -> Right "S.returnReference ctx result . Just $"
+      EngineObject Required _ -> Right "S.returnObject result . Just $"
       RawPointer -> Left "A pointer as a result"
       Enumerated _ -> Right "S.returnStorable result . E.toRaw $"
       Flagged _ -> Right "S.returnStorable result . E.flagsToRaw $"
@@ -1608,8 +1622,8 @@ virtualDescriptions api cls = do
       Just (ByValue name) -> stored name
       Just (Enumerated _) -> stored "Int64"
       Just (Flagged _) -> stored "Int64"
-      Just (EngineObject Unknown) -> stored "(Ptr ())"
-      Just (EngineObject Uncounted) -> stored "(Ptr ())"
+      Just (EngineObject _ Unknown) -> stored "(Ptr ())"
+      Just (EngineObject _ Uncounted) -> stored "(Ptr ())"
       _ -> "S.noDefault"
     stored name = "(S.defaultStorable (Proxy :: Proxy " ++ name ++ "))"
 

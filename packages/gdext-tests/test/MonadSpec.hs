@@ -4,6 +4,8 @@ module MonadSpec (spec, noEngine) where
 
 import Control.Exception (IOException)
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Maybe (isNothing)
+import Foreign.Ptr (nullPtr)
 import Godot.Core
 import Test.Hspec
 
@@ -31,6 +33,13 @@ spec = describe "GodotM" $ do
   it "lets an IO callback run actions of the engine" $ do
     result <- runGodot noEngine (withRunInIO (\run -> mapM (run . pure) [1, 2 :: Int]))
     result `shouldBe` [1, 2]
+
+  it "has no object for a null pointer" $
+    isNothing (borrowedObject nullPtr) `shouldBe` True
+
+  it "fails, naming what was looked for, without an object which has to be there" $
+    requireObject "the node" Nothing
+      `shouldThrow` (\(NullObject what) -> what == "the node")
 
   it "fails like IO" $
     runGodot noEngine (fail "no") `shouldThrow` (\(_ :: IOException) -> True)
