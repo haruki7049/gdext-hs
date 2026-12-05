@@ -22,6 +22,10 @@ common parallel
 
 library
   import:           warnings, parallel
+
+  -- Keeps the documentation comments in the interface files, from which editors
+  -- show them, whatever the project which builds gdext sets.
+  ghc-options:      -haddock
   hs-source-dirs:   src
   other-modules:    Godot.Object.Internal
   exposed-modules:
