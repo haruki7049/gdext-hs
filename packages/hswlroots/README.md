@@ -107,7 +107,7 @@ Cabal 3.18 (as for `gdext`).
 
 ## Tests
 
-`cabal test hswlroots:test:tests` tests the listeners, the copying of shared memory
-and of DMA-BUF buffers (made by a small C helper in `test/cbits`), and starts and
+`cabal test hswlroots-tests` tests the listeners, the copying of shared memory
+and of DMA-BUF buffers (made by a small C helper in `../hswlroots-tests/test/cbits`), and starts and
 stops whole compositors, with and without a renderer, and with a virtual output,
 without clients.

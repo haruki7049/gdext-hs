@@ -1,6 +1,9 @@
 packages:
   ./packages/gdext
+  ./packages/gdext-codegen
+  ./packages/gdext-tests
   ./packages/hswlroots
+  ./packages/hswlroots-tests
   ./packages/example-gdcompositor/haskell
   ./packages/example-echo-hello/haskell
   ./packages/example-tetris/haskell

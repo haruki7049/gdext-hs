@@ -1,27 +1,17 @@
-cabal-version:      3.14
-name:               gdext
-version:            0.1.0.0
-license:            MIT
-author:             haruki7049
-maintainer:         tontonkirikiri@gmail.com
-build-type:         Hooks
-
--- Imported by SetupHooks.hs
-extra-source-files:
-  Codegen.hs
-  ObjectCache.hs
+cabal-version: 3.14
+name:          gdext
+version:       0.1.0.0
+license:       MIT
+author:        haruki7049
+maintainer:    tontonkirikiri@gmail.com
+build-type:    Hooks
 
 custom-setup
   setup-depends:
-    , aeson
-    , base               >=4.18 && <5
-    , bytestring
-    , Cabal              >=3.18 && <3.19
-    , Cabal-hooks        >=3.18 && <3.19
-    , cryptohash-sha256
-    , directory
-    , filepath
-    , process
+    , base           >=4.18 && <5
+    , Cabal          >=3.18 && <3.19
+    , Cabal-hooks    >=3.18 && <3.19
+    , gdext-codegen
 
 common warnings
   ghc-options: -Wall
@@ -273,39 +263,5 @@ library
     , containers
     , template-haskell
     , unliftio-core
-
-  default-language: Haskell2010
-
-test-suite tests
-  import:           warnings, parallel
-  type:             exitcode-stdio-1.0
-  main-is:          Spec.hs
-  other-modules:
-    Codegen
-    CodegenSpec
-    EnumerationSpec
-    HandleSpec
-    LifecycleSpec
-    MonadSpec
-    ObjectCache
-    ObjectCacheSpec
-    Paths_gdext
-
-  autogen-modules:  Paths_gdext
-
-  -- The package directory holds Codegen.hs and ObjectCache.hs.
-  hs-source-dirs:   . test
-  ghc-options:      -threaded
-  build-depends:
-    , aeson
-    , base
-    , bytestring
-    , cryptohash-sha256
-    , directory
-    , filepath
-    , gdext
-    , hspec
-    , hspec-discover
-    , silently
 
   default-language: Haskell2010

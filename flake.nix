@@ -31,6 +31,7 @@
           lib,
           pkgs,
           self',
+          config,
           ...
         }:
         let
@@ -55,23 +56,76 @@
             pkgs.vulkan-headers
             pkgs.vulkan-loader
           ];
+
+          # Gives a package the C libraries and tools of hswlroots
+          withCLibraries =
+            drv:
+            drv.overrideAttrs (old: {
+              nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ nativeBuildInputs;
+              buildInputs = (old.buildInputs or [ ]) ++ buildInputs;
+            });
+
+          # Loads the files of every package but the examples with HLS, as an
+          # editor does, except Setup.hs and SetupHooks.hs, which belong to no
+          # component. hswlroots and its tests are buildable on Linux only.
+          hlsCheck =
+            pkgs.runCommandCC "default-hls"
+              {
+                # The C libraries are among the buildInputs, and the compiler of
+                # runCommandCC is what finds their headers.
+                inherit (config.haskellProjects.default.outputs.devShell) nativeBuildInputs buildInputs;
+                # The sandbox has no network, and the development shell has every
+                # dependency.
+                CABAL_CONFIG = pkgs.writeText "cabal-config" "offline: True\n";
+                LANG = "C.UTF-8";
+              }
+              ''
+                export HOME=$TMPDIR
+                cp -R ${inputs.self} project
+                chmod -R u+w project
+                cd project
+
+                printf 'packages:\n' >cabal.project
+                printf '  ./packages/%s\n' \
+                  gdext gdext-codegen gdext-tests hswlroots hswlroots-tests >>cabal.project
+
+                files=$(find \
+                  packages/gdext/src packages/gdext-codegen/src packages/gdext-tests/test \
+                  ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots-tests/test"} \
+                  -name '*.hs')
+
+                # HLS runs cabal through a script which it writes to its cache, and
+                # which starts with /usr/bin/env, which the sandbox does not offer.
+                # It keeps a script which is already there, so let a first run write
+                # it, and patch it.
+                haskell-language-server packages/gdext-codegen/src/ObjectCache.hs >/dev/null 2>&1 || true
+                patchShebangs --build "$HOME/.cache/hie-bios"
+
+                haskell-language-server $files
+                touch $out
+              '';
         in
         {
           # Build every package but the examples, and run its test suite, in
           # `nix flake check`. The examples are left out until they are migrated
-          # to the current API (#34). hswlroots is buildable on Linux only.
-          checks = lib.mapAttrs' (n: v: lib.nameValuePair "build-${n}" v) (
-            lib.filterAttrs (
-              n: _:
-              !(builtins.elem n [
-                "echo-hello"
-                "gdcompositor"
-                "tetris"
-                "vr-sandbox"
-              ])
-              && (pkgs.stdenv.hostPlatform.isLinux || n != "hswlroots")
-            ) self'.packages
-          );
+          # to the current API (#34). hswlroots and its tests are buildable on Linux
+          # only.
+          checks =
+            lib.mapAttrs' (n: v: lib.nameValuePair "build-${n}" v) (
+              lib.filterAttrs (
+                n: _:
+                !(builtins.elem n [
+                  "echo-hello"
+                  "gdcompositor"
+                  "tetris"
+                  "vr-sandbox"
+                ])
+                && (pkgs.stdenv.hostPlatform.isLinux || !(lib.hasPrefix "hswlroots" n))
+              ) self'.packages
+            )
+            // {
+              default-hls = hlsCheck;
+            };
 
           treefmt = {
             projectRootFile = ".git/config";
@@ -101,8 +155,9 @@
             basePackages = pkgs.haskell.packages.ghc912;
 
             # The build of gdext runs Godot to dump the GDExtension API.
+            settings.gdext-tests.check = true;
+
             settings.gdext = {
-              check = true;
               custom =
                 drv:
                 drv.overrideAttrs (old: {
@@ -111,20 +166,17 @@
                 });
             };
 
-            # The C libraries and tools which hswlroots needs at build time.
-            settings.hswlroots.custom =
-              drv:
-              drv.overrideAttrs (old: {
-                nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ nativeBuildInputs;
-                buildInputs = (old.buildInputs or [ ]) ++ buildInputs;
-              });
+            # The C libraries and tools which hswlroots and its tests need at build
+            # time.
+            settings.hswlroots.custom = withCLibraries;
+            settings.hswlroots-tests.custom = withCLibraries;
 
             devShell = {
               enable = true;
               hoogle = true;
 
               # `setup-depends` of the build-type: Hooks packages
-              extraLibraries = hp: { inherit (hp) aeson Cabal-hooks cryptohash-sha256; };
+              extraLibraries = hp: { inherit (hp) Cabal-hooks; };
 
               tools = hp: {
                 hspec-discover = hp.hspec-discover; # Hspec test discover & runner tool

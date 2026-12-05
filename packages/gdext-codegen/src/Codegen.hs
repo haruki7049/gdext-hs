@@ -1,7 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TemplateHaskell #-}
 
 -- | Generator of the bindings, driven by @extension_api.json@. It runs as a
--- build hook of @gdext@ (see @SetupHooks.hs@).
+-- build hook of @gdext@ (see "GdextHooks").
 --
 -- The memory layouts are those of the @float_64@ build configuration.
 module Codegen
@@ -20,6 +21,7 @@ module Codegen
     Member (..),
     generate,
     generatedModules,
+    generatorSource,
     renderTypes,
     renderVariant,
     renderBuiltins,
@@ -51,6 +53,7 @@ import Data.Char (isUpper, toLower, toUpper)
 import Data.List (group, intercalate, isInfixOf, isPrefixOf, nub, sort, sortOn, stripPrefix)
 import Data.List.NonEmpty (NonEmpty (..), toList)
 import Data.Maybe (catMaybes)
+import qualified Language.Haskell.TH.Syntax as TH
 import System.Directory (createDirectoryIfMissing, removePathForcibly)
 import System.FilePath (takeDirectory, (</>))
 
@@ -300,6 +303,19 @@ select key entries = do
   case lookup buildConfiguration (zip names entries) of
     Just entry -> entry .: key
     Nothing -> fail ("No build configuration " ++ buildConfiguration)
+
+-- | The source of this module, as it was compiled. The build hooks of @gdext@
+-- tell a changed generator by it, so the source of any other module which
+-- affects the output of 'generate' has to be added.
+generatorSource :: String
+generatorSource =
+  $( do
+       -- The path by which GHC reads this module, whatever the working directory
+       -- is, e.g. of HLS.
+       path <- TH.loc_filename <$> TH.location
+       TH.addDependentFile path
+       TH.runIO (readFile path) >>= TH.lift
+   )
 
 -- | The modules written by 'generate', relative to the output directory.
 generatedModules :: NonEmpty FilePath

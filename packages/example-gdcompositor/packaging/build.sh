@@ -15,6 +15,7 @@ bin=$project/godot/bin/linux
 cat >"$work/cabal.project" <<'PROJECT'
 packages:
   ./packages/gdext
+  ./packages/gdext-codegen
   ./packages/hswlroots
   ./packages/example-gdcompositor/haskell
 PROJECT
