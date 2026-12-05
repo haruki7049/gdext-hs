@@ -57,9 +57,17 @@
             pkgs.vulkan-loader
           ];
 
+          # Gives a package the C libraries and tools of hswlroots
+          withCLibraries =
+            drv:
+            drv.overrideAttrs (old: {
+              nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ nativeBuildInputs;
+              buildInputs = (old.buildInputs or [ ]) ++ buildInputs;
+            });
+
           # Loads the files of every package but the examples with HLS, as an
-          # editor does. hswlroots is buildable on Linux only, and Setup.hs and
-          # SetupHooks.hs of gdext cannot be loaded (see hie.yaml).
+          # editor does. hswlroots and its tests are buildable on Linux only, and
+          # Setup.hs and SetupHooks.hs of gdext cannot be loaded (see hie.yaml).
           hlsCheck =
             pkgs.runCommandCC "default-hls"
               {
@@ -78,12 +86,13 @@
                 cd project
 
                 printf 'packages:\n' >cabal.project
-                printf '  ./packages/%s\n' gdext gdext-codegen gdext-tests hswlroots >>cabal.project
+                printf '  ./packages/%s\n' \
+                  gdext gdext-codegen gdext-tests hswlroots hswlroots-tests >>cabal.project
 
                 files=$(find \
                   packages/gdext/src packages/gdext-codegen/src packages/gdext-tests/test \
                   packages/hswlroots/Setup.hs packages/hswlroots/SetupHooks.hs \
-                  ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots/test"} \
+                  ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots-tests/test"} \
                   -name '*.hs')
 
                 # HLS runs cabal through a script which it writes to its cache, and
@@ -100,7 +109,8 @@
         {
           # Build every package but the examples, and run its test suite, in
           # `nix flake check`. The examples are left out until they are migrated
-          # to the current API (#34). hswlroots is buildable on Linux only.
+          # to the current API (#34). hswlroots and its tests are buildable on Linux
+          # only.
           checks =
             lib.mapAttrs' (n: v: lib.nameValuePair "build-${n}" v) (
               lib.filterAttrs (
@@ -111,7 +121,7 @@
                   "tetris"
                   "vr-sandbox"
                 ])
-                && (pkgs.stdenv.hostPlatform.isLinux || n != "hswlroots")
+                && (pkgs.stdenv.hostPlatform.isLinux || !(lib.hasPrefix "hswlroots" n))
               ) self'.packages
             )
             // {
@@ -157,13 +167,10 @@
                 });
             };
 
-            # The C libraries and tools which hswlroots needs at build time.
-            settings.hswlroots.custom =
-              drv:
-              drv.overrideAttrs (old: {
-                nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ nativeBuildInputs;
-                buildInputs = (old.buildInputs or [ ]) ++ buildInputs;
-              });
+            # The C libraries and tools which hswlroots and its tests need at build
+            # time.
+            settings.hswlroots.custom = withCLibraries;
+            settings.hswlroots-tests.custom = withCLibraries;
 
             devShell = {
               enable = true;

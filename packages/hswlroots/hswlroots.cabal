@@ -52,32 +52,3 @@ library
   cc-options:        -DWLR_USE_UNSTABLE -Wall -Wextra
   pkgconfig-depends: pixman-1, wayland-server, wlroots-0.20, xkbcommon
   default-language:  Haskell2010
-
-test-suite tests
-  import:             warnings
-
-  -- wlroots and Wayland exist on Linux only
-  if !os(linux)
-    buildable: False
-
-  type:               exitcode-stdio-1.0
-  hs-source-dirs:     test
-  main-is:            Spec.hs
-  other-modules:
-    BufferSpec
-    CompositorSpec
-    WaylandSpec
-
-  c-sources:          test/cbits/test_buffer.c
-  cc-options:         -DWLR_USE_UNSTABLE -Wall -Wextra
-  pkgconfig-depends:  wlroots-0.20, wayland-server, pixman-1
-  build-depends:
-    , base
-    , directory
-    , filepath
-    , hspec
-    , hswlroots
-    , unix
-
-  build-tool-depends: hspec-discover:hspec-discover
-  default-language:   Haskell2010
