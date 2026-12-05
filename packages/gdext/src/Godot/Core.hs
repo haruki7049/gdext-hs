@@ -232,6 +232,12 @@ instance Exception NullObject where
   displayException (NullObject what) = "Null object: " ++ what
 
 -- | The object, or 'NullObject' naming what was looked for.
+--
+-- Do not use this just to get rid of a 'Maybe'. That gives up what the
+-- 'Maybe' is for: that the type checker makes the case of no object be
+-- handled. Where there can be no object in normal use, handle 'Nothing',
+-- for example with @case@ or @maybe@. This is for an object without which
+-- the program cannot go on.
 requireObject :: String -> Maybe Object -> IO Object
 requireObject what = maybe (throwIO (NullObject what)) pure
 
