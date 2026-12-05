@@ -33,6 +33,8 @@ module Codegen
     renderSingletons,
     renderVirtuals,
     renderApi,
+    renderSignals,
+    SignalSpec (..),
     renderClassTypes,
     renderEngineClasses,
     renderKinds,
@@ -86,7 +88,16 @@ data Api = Api
     apiEnums :: [Enumeration],
     -- | The descriptions of the dump, in the markup of the engine, under the
     -- keys of 'commentFor'
-    apiDocs :: Map.Map [String] String
+    apiDocs :: Map.Map [String] String,
+    -- | The signals of the classes
+    apiSignals :: [SignalSpec]
+  }
+
+-- | A signal of a class.
+data SignalSpec = SignalSpec
+  { signalOwner :: String,
+    signalOfEngine :: String,
+    signalArguments :: [String]
   }
 
 -- | An enumeration or a bit field of the engine.
@@ -310,6 +321,7 @@ instance FromJSON Api where
               pure (global ++ concat [own | Owner own <- builtins ++ classes])
           )
       <*> documentation o
+      <*> allSignals o
     where
       namedEntry :: String -> [Object] -> Parser Object
       namedEntry wanted entries = do
@@ -317,6 +329,18 @@ instance FromJSON Api where
         maybe (fail ("No enum " ++ wanted)) pure (lookup wanted (zip names entries))
 
       pair key entry = (,) <$> entry .: "name" <*> entry .: key
+
+allSignals :: Object -> Parser [SignalSpec]
+allSignals o = do
+  classes <- o .: "classes" :: Parser [Object]
+  concat <$> mapM signals classes
+
+-- | The signals of the class.
+signals :: Object -> Parser [SignalSpec]
+signals cls = do
+  name <- cls .: "name"
+  own <- cls .:? "signals" .!= []
+  mapM (\signal -> SignalSpec name <$> signal .: "name" <*> argumentTypes signal) own
 
 -- | The descriptions of the dump which say something, under the kind of what
 -- they describe and its names.
@@ -333,8 +357,9 @@ documentation o = do
       name <- cls .: "name"
       own <- ofType "class" name cls
       methods <- every cls "methods" (entry ["method", name])
+      own' <- every cls "signals" (entry ["signal", name])
       enums <- every cls "enums" (ofEnum (name ++ "."))
-      pure (own ++ methods ++ enums)
+      pure (own ++ methods ++ own' ++ enums)
 
     ofBuiltin :: Object -> Parser [([String], String)]
     ofBuiltin builtin = do
@@ -414,6 +439,7 @@ generatedModules =
     ++ ["Godot" </> "Virtuals" </> [letter] ++ ".hs" | letter <- letters]
     ++ ["Godot" </> "ClassTypes.hs", "Godot" </> "EngineClasses.hs"]
     ++ ["Godot" </> "Kinds" </> [letter] ++ ".hs" | letter <- letters]
+    ++ ["Godot" </> "Signals" </> [letter] ++ ".hs" | letter <- letters]
     ++ [apiModule]
 
 -- | The module which re-exports every other one of 'generatedModules'.
@@ -1601,6 +1627,7 @@ renderBindings api = do
   classTypes <- renderClassTypes api
   engineClasses <- renderEngineClasses api
   kinds <- renderKinds api
+  signalModules <- renderSignals api
   -- The names have to be distinct across the modules too, as users combine them.
   allFunctions <-
     concat
@@ -1618,8 +1645,128 @@ renderBindings api = do
         ++ map (classValue . className) (apiClasses api)
         ++ map (conversion . className) (apiClasses api)
         ++ concat [[kindFunction (className cls), kindTable (className cls)] | cls <- apiClasses api]
+        ++ map signalValue (apiSignals api)
     )
-  pure ([types, variant] ++ builtins ++ classes ++ [utility] ++ enums ++ [tags, singletons] ++ virtualModules ++ [classTypes, engineClasses] ++ kinds ++ [renderApi api])
+  pure ([types, variant] ++ builtins ++ classes ++ [utility] ++ enums ++ [tags, singletons] ++ virtualModules ++ [classTypes, engineClasses] ++ kinds ++ signalModules ++ [renderApi api])
+
+-- Godot.Signals ---------------------------------------------------------------
+
+signalValue :: SignalSpec -> String
+signalValue s = fieldPrefix (signalOwner s) ++ "Signal" ++ camelCase (signalOfEngine s)
+
+-- | Renders the modules with the descriptions of the signals, one for each of
+-- 'letters'. Those with pointers are left out.
+renderSignals :: Api -> Either String [String]
+renderSignals api = do
+  rendered <- mapM describe (apiSignals api)
+  pure
+    [ signalModule letter [own | (owner, own) <- catMaybes rendered, map toUpper (take 1 owner) == [letter]]
+    | letter <- letters
+    ]
+  where
+    describe s = do
+      kinds <- mapM (kindOf api) (signalArguments s)
+      chain <- ancestry api (signalOwner s)
+      if any isPointer kinds
+        then pure Nothing
+        else do
+          let name = signalValue s
+              numbers' = [0 .. length kinds - 1]
+              values = ["v" ++ show i | i <- numbers']
+              variables = ["a" ++ show i | i <- numbers']
+              function = intercalate " -> " (map haskellType kinds ++ ["GodotM ()"])
+          readings <- mapM (\(i, kind) -> reading ("argument " ++ show i ++ " of " ++ name) kind ("v" ++ show i)) (zip numbers' kinds)
+          pure $
+            Just
+              ( signalOwner s,
+                ( name,
+                  "S.ObjectSignal " ++ classList "T." chain "sub" ++ " (" ++ function ++ ")",
+                  commentFor api ["signal", signalOwner s, signalOfEngine s]
+                    ++ [ name ++ " :: S.ObjectSignal " ++ classList "T." chain "sub" ++ " (" ++ function ++ ")",
+                         name ++ " =",
+                         "  S.unsafeTypedSignal " ++ show (signalOfEngine s) ++ " $ \\function arguments -> case arguments of",
+                         "    " ++ list values ++ " -> do"
+                       ]
+                    ++ ["      " ++ variable ++ " <- " ++ read' | (variable, read') <- zip variables readings]
+                    ++ [ "      " ++ unwords ("function" : variables),
+                         "    _ -> S.wrongArguments " ++ show name ++ " arguments",
+                         ""
+                       ]
+                )
+              )
+
+    isPointer RawPointer = True
+    isPointer _ = False
+
+    -- The action which reads the argument from its Variant
+    reading what kind value =
+      case kind of
+        Boolean -> pure (matching ["V.VariantBool x -> Just x"])
+        ByValue "Int64" -> pure (matching ["V.VariantInt x -> Just x"])
+        ByValue "Double" -> pure (matching ["V.VariantFloat x -> Just x", "V.VariantInt x -> Just (fromIntegral x)"])
+        ByValue name -> pure (matching [constructorOf name ++ " x -> Just x"])
+        Owned name -> pure (matching [constructorOf name ++ " x -> Just x"])
+        -- A script may emit any of the types of text.
+        Text _ -> pure (matching ["V.Variant" ++ t ++ " x -> Just x" | t <- convertedTypes])
+        AnyValue -> pure ("pure " ++ value)
+        Enumerated _ -> pure (matching ["V.VariantInt x -> Just (E.fromRaw x)"])
+        Flagged _ -> pure (matching ["V.VariantInt x -> Just (E.flagsFromRaw x)"])
+        EngineObject presence _ cls ->
+          let found
+                | cls == "Object" = "S.anyObjectArgument " ++ show what ++ " " ++ value
+                | otherwise = "S.objectArgument " ++ show what ++ " T." ++ classValue cls ++ " " ++ value
+           in pure $ case presence of
+                Nullable -> found
+                Required -> found ++ " >>= S.requiredArgument " ++ show what
+        RawPointer -> Left ("A pointer as an argument of a signal: " ++ what)
+      where
+        matching alternatives =
+          "S.argument " ++ show what ++ " (\\given -> case given of { " ++ intercalate "; " (alternatives ++ ["_ -> Nothing"]) ++ " }) " ++ value
+
+    constructorOf "GArray" = "V.VariantArray"
+    constructorOf name = "V.Variant" ++ capitalize name
+
+    signalModule letter own =
+      let name = "Godot.Signals." ++ [letter]
+          signatures = concat [signature | (_, signature, _) <- own]
+          types =
+            "Obj"
+              : "Object"
+              : [ typeName (builtinName b)
+                | b <- apiBuiltins api,
+                  builtinName b `notElem` primitiveTypes ++ convertedTypes
+                ]
+       in unlines $
+            [ "{-# OPTIONS_GHC -Wno-unused-imports -Wno-unused-matches #-}",
+              "",
+              "-- | Signals of the classes whose names start with " ++ [letter] ++ ".",
+              "-- Generated from @extension_api.json@ of " ++ apiVersion api ++ ".",
+              "-- Do not edit."
+            ]
+              ++ if null own
+                then ["module " ++ name ++ " () where"]
+                else
+                  [ "module " ++ name,
+                    "  ( " ++ intercalate ",\n    " [exported | (exported, _, _) <- own],
+                    "  )",
+                    "where",
+                    "",
+                    "import Data.Int (Int64)",
+                    "import qualified Godot.ClassTags as T",
+                    "import qualified Godot.ClassTypes as O",
+                    "import Godot.Core (GodotM)",
+                    "import qualified Godot.Enumeration as E",
+                    "import qualified Godot.Signal as S",
+                    "import Godot.Types (" ++ intercalate ", " types ++ ")",
+                    "import Godot.Variant (Variant)",
+                    "import qualified Godot.Variant as V"
+                  ]
+                    ++ [ "import qualified Godot.Enums." ++ [other]
+                       | other <- letters,
+                         ("Godot.Enums." ++ [other] ++ ".") `isInfixOf` signatures
+                       ]
+                    ++ [""]
+                    ++ concat [rendered | (_, _, rendered) <- own]
 
 -- Godot.Api -------------------------------------------------------------------
 

@@ -17,6 +17,7 @@ module Godot.Handle
     Handle,
     newHandle,
     withHandle,
+    dropHandle,
 
     -- * Statistics
     HandleStats (..),
@@ -30,7 +31,7 @@ import qualified Data.IntMap.Strict as IntMap
 import Data.Maybe (mapMaybe)
 import Foreign.C.Types (CUIntPtr (..))
 import qualified Foreign.Concurrent as Concurrent
-import Foreign.ForeignPtr (ForeignPtr, withForeignPtr)
+import Foreign.ForeignPtr (ForeignPtr, finalizeForeignPtr, withForeignPtr)
 import Foreign.Ptr (Ptr)
 
 foreign import ccall unsafe "hs_gd_thread_id"
@@ -103,6 +104,12 @@ enqueue ref key = atomicModifyIORef' ref $ \current ->
 -- | Gives access to the value, which stays alive until the action returns.
 withHandle :: Handle -> (Ptr () -> IO r) -> IO r
 withHandle (Handle pointer) = withForeignPtr pointer
+
+-- | Gives up the value without waiting for Haskell to notice that nothing
+-- refers to it: it is queued, and destroyed by the next 'releasePending'. The
+-- handle must not be used afterwards.
+dropHandle :: Handle -> IO ()
+dropHandle (Handle pointer) = finalizeForeignPtr pointer
 
 -- | Destroys the queued values. Does nothing on any other thread than the owner.
 releasePending :: HandleStore -> IO ()

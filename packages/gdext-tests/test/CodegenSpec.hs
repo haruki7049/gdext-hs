@@ -32,7 +32,8 @@ fixture =
       apiUtilities = [],
       apiSingletons = [],
       apiEnums = [],
-      apiDocs = Map.empty
+      apiDocs = Map.empty,
+      apiSignals = []
     }
 
 render :: Api -> String
@@ -465,6 +466,30 @@ spec = do
     it "lists derived classes before their ancestors" $
       either error id (renderEngineClasses engine)
         `shouldSatisfy` isInfixOf "deepestFirst =\n  [ \"Node\",\n    \"Resource\",\n    \"SceneTree\",\n    \"Object\"\n  ]"
+
+  describe "renderSignals" $ do
+    let api =
+          engine
+            { apiSignals =
+                [ SignalSpec "Node" "picked" ["float", "Resource", "Object", "String"],
+                  SignalSpec "Node" "raw" ["const void*"]
+                ],
+              apiDocs = Map.fromList [(["signal", "Node", "picked"], "Picked.")]
+            }
+        node = either error id (renderSignals api) !! 13
+
+    it "types a description for the class and those derived from it" $
+      node `shouldSatisfy` isInfixOf "-- | Picked.\nnodeSignalPicked :: S.ObjectSignal (T.ObjectTag (T.NodeTag sub)) (Double -> (Maybe O.Resource) -> (Maybe Object) -> String -> GodotM ())"
+
+    it "reads the arguments by their types, and checks the classes of objects" $ do
+      node `shouldSatisfy` isInfixOf "[v0, v1, v2, v3] -> do"
+      node `shouldSatisfy` isInfixOf "V.VariantFloat x -> Just x; V.VariantInt x -> Just (fromIntegral x); _ -> Nothing"
+      node `shouldSatisfy` isInfixOf "a1 <- S.objectArgument \"argument 1 of nodeSignalPicked\" T.resourceClass v1"
+      node `shouldSatisfy` isInfixOf "a2 <- S.anyObjectArgument \"argument 2 of nodeSignalPicked\" v2"
+      node `shouldSatisfy` isInfixOf "V.VariantString x -> Just x; V.VariantStringName x -> Just x"
+
+    it "leaves out signals with pointers" $
+      node `shouldSatisfy` (not . isInfixOf "nodeSignalRaw")
 
   describe "renderClassTags" $
     it "lists a class and its ancestors in the type of its value" $ do

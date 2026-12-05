@@ -116,6 +116,8 @@ data Interface = Interface
     globalGetSingleton :: Ptr () -> IO (Ptr ()),
     -- | Takes a C struct, so it is only passed on to a C helper.
     classdbRegisterExtensionClass5 :: FunPtr (),
+    -- | Takes a C struct, so it is only passed on to a C helper.
+    callableCustomCreate :: FunPtr (),
     -- | Returns a C struct, so it is only passed on to a C helper.
     getGodotVersion2 :: FunPtr ()
   }
@@ -281,6 +283,7 @@ loadInterface getProcAddress =
     <*> load mkBinary "ref_set_object"
     <*> load mkUnaryReturn "global_get_singleton"
     <*> lookupFunction "classdb_register_extension_class5"
+    <*> lookupFunction "callable_custom_create2"
     <*> lookupFunction "get_godot_version2"
   where
     load :: (FunPtr f -> f) -> String -> IO f

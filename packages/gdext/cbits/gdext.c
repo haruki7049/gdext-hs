@@ -55,3 +55,21 @@ void hs_gd_register_class(
   };
   register_class(p_library, class_name, parent_name, &info);
 }
+
+void hs_gd_create_callable(
+    GDExtensionInterfaceCallableCustomCreate2 create,
+    GDExtensionUninitializedTypePtr r_callable,
+    void *userdata,
+    void *token,
+    uint64_t object_id,
+    GDExtensionCallableCustomCall call,
+    GDExtensionCallableCustomFree release) {
+  GDExtensionCallableCustomInfo2 info = {
+      .callable_userdata = userdata,
+      .token = token,
+      .object_id = object_id,
+      .call_func = call,
+      .free_func = release,
+  };
+  create(r_callable, &info);
+}

@@ -27,7 +27,10 @@ library
   -- show them, whatever the project which builds gdext sets.
   ghc-options:      -haddock
   hs-source-dirs:   src
-  other-modules:    Godot.Object.Internal
+  other-modules:
+    Godot.Connections
+    Godot.Object.Internal
+
   exposed-modules:
     Godot.Api
     Godot.Builtin.A
@@ -145,6 +148,33 @@ library
     Godot.Kinds.Y
     Godot.Kinds.Z
     Godot.Lifecycle
+    Godot.Signal
+    Godot.Signals.A
+    Godot.Signals.B
+    Godot.Signals.C
+    Godot.Signals.D
+    Godot.Signals.E
+    Godot.Signals.F
+    Godot.Signals.G
+    Godot.Signals.H
+    Godot.Signals.I
+    Godot.Signals.J
+    Godot.Signals.K
+    Godot.Signals.L
+    Godot.Signals.M
+    Godot.Signals.N
+    Godot.Signals.O
+    Godot.Signals.P
+    Godot.Signals.Q
+    Godot.Signals.R
+    Godot.Signals.S
+    Godot.Signals.T
+    Godot.Signals.U
+    Godot.Signals.V
+    Godot.Signals.W
+    Godot.Signals.X
+    Godot.Signals.Y
+    Godot.Signals.Z
     Godot.Singletons
     Godot.Support
     Godot.Types
@@ -290,6 +320,32 @@ library
     Godot.Kinds.X
     Godot.Kinds.Y
     Godot.Kinds.Z
+    Godot.Signals.A
+    Godot.Signals.B
+    Godot.Signals.C
+    Godot.Signals.D
+    Godot.Signals.E
+    Godot.Signals.F
+    Godot.Signals.G
+    Godot.Signals.H
+    Godot.Signals.I
+    Godot.Signals.J
+    Godot.Signals.K
+    Godot.Signals.L
+    Godot.Signals.M
+    Godot.Signals.N
+    Godot.Signals.O
+    Godot.Signals.P
+    Godot.Signals.Q
+    Godot.Signals.R
+    Godot.Signals.S
+    Godot.Signals.T
+    Godot.Signals.U
+    Godot.Signals.V
+    Godot.Signals.W
+    Godot.Signals.X
+    Godot.Signals.Y
+    Godot.Signals.Z
     Godot.Singletons
     Godot.Utility
     Godot.Variant
