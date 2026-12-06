@@ -30,8 +30,8 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Word (Word8)
 import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, Ptr)
-import Godot.Class
 import Godot.Core
+import Godot.Guard
 import Godot.Interface
 import Language.Haskell.TH
 import Language.Haskell.TH.Syntax (ForeignSrcLang (LangC), addForeignSource)

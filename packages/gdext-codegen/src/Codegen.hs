@@ -1675,6 +1675,7 @@ renderSignals api = do
               values = ["v" ++ show i | i <- numbers']
               variables = ["a" ++ show i | i <- numbers']
               function = intercalate " -> " (map haskellType kinds ++ ["GodotM ()"])
+          let passed = [sending kind variable | (kind, variable) <- zip kinds variables]
           readings <- mapM (\(i, kind) -> reading ("argument " ++ show i ++ " of " ++ name) kind ("v" ++ show i)) (zip numbers' kinds)
           pure $
             Just
@@ -1684,12 +1685,16 @@ renderSignals api = do
                   commentFor api ["signal", signalOwner s, signalOfEngine s]
                     ++ [ name ++ " :: S.ObjectSignal " ++ classList "T." chain "sub" ++ " (" ++ function ++ ")",
                          name ++ " =",
-                         "  S.unsafeTypedSignal " ++ show (signalOfEngine s) ++ " $ \\function arguments -> case arguments of",
-                         "    " ++ list values ++ " -> do"
+                         "  S.unsafeTypedSignal",
+                         "    " ++ show (signalOfEngine s),
+                         "    ( \\function arguments -> case arguments of",
+                         "        " ++ list values ++ " -> do"
                        ]
-                    ++ ["      " ++ variable ++ " <- " ++ read' | (variable, read') <- zip variables readings]
-                    ++ [ "      " ++ unwords ("function" : variables),
-                         "    _ -> S.wrongArguments " ++ show name ++ " arguments",
+                    ++ ["          " ++ variable ++ " <- " ++ read' | (variable, read') <- zip variables readings]
+                    ++ [ "          " ++ unwords ("function" : variables),
+                         "        _ -> S.wrongArguments " ++ show name ++ " arguments",
+                         "    )",
+                         "    (\\" ++ unwords ("send" : variables) ++ " -> send " ++ list passed ++ ")",
                          ""
                        ]
                 )
@@ -1697,6 +1702,29 @@ renderSignals api = do
 
     isPointer RawPointer = True
     isPointer _ = False
+
+    -- The Variant of the argument
+    sending kind variable =
+      case kind of
+        Boolean -> "V.VariantBool " ++ variable
+        ByValue "Int64" -> "V.VariantInt " ++ variable
+        ByValue "Double" -> "V.VariantFloat " ++ variable
+        ByValue name -> constructorOf name ++ " " ++ variable
+        Owned name -> constructorOf name ++ " " ++ variable
+        Text name -> "V.Variant" ++ name ++ " " ++ variable
+        AnyValue -> variable
+        Enumerated _ -> "V.VariantInt (E.toRaw " ++ variable ++ ")"
+        Flagged _ -> "V.VariantInt (E.flagsToRaw " ++ variable ++ ")"
+        EngineObject presence _ cls ->
+          let upcast = if cls == "Object" then "" else "fmap O.asObject "
+           in case presence of
+                Nullable
+                  | null upcast -> "V.VariantObject " ++ variable
+                  | otherwise -> "V.VariantObject (" ++ upcast ++ variable ++ ")"
+                Required
+                  | null upcast -> "V.VariantObject (Just " ++ variable ++ ")"
+                  | otherwise -> "V.VariantObject (Just (O.asObject " ++ variable ++ "))"
+        RawPointer -> variable
 
     -- The action which reads the argument from its Variant
     reading what kind value =
@@ -1844,6 +1872,7 @@ renderClassTypes api = do
       "where",
       "",
       "import Godot.Object.Internal (Obj, Object, ObjectTag, unsafeRetypeObject)",
+      "import Godot.ObjectClass (ObjectClass (..), ownClass)",
       ""
     ]
       ++ concat declarations
@@ -1864,6 +1893,10 @@ renderClassTypes api = do
           else
             commentFor api ["class", name]
               ++ ["data " ++ classTag name ++ " sub", ""]
+              ++ [ "instance (ObjectClass sub) => ObjectClass (" ++ classTag name ++ " sub) where",
+                   "  classChain = ownClass " ++ show name,
+                   ""
+                 ]
               ++ commentFor api ["class", name]
               ++ [ "type " ++ name ++ " = Obj " ++ classList "" chain "()",
                    "",

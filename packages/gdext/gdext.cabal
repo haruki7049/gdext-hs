@@ -29,7 +29,11 @@ library
   hs-source-dirs:   src
   other-modules:
     Godot.Connections
+    Godot.Guard
+    Godot.Member.Internal
     Godot.Object.Internal
+    Godot.Registration
+    Godot.ValueType.Internal
 
   exposed-modules:
     Godot.Api
@@ -148,6 +152,9 @@ library
     Godot.Kinds.Y
     Godot.Kinds.Z
     Godot.Lifecycle
+    Godot.Member
+    Godot.Member.TH
+    Godot.ObjectClass
     Godot.Signal
     Godot.Signals.A
     Godot.Signals.B
@@ -179,6 +186,7 @@ library
     Godot.Support
     Godot.Types
     Godot.Utility
+    Godot.ValueType
     Godot.Variant
     Godot.VirtualMethod
     Godot.Virtuals.A

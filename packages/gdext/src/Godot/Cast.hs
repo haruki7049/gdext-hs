@@ -6,9 +6,9 @@ module Godot.Cast
   )
 where
 
-import Foreign.Ptr (nullPtr)
+import Data.Word (Word8)
+import Foreign.Marshal.Utils (toBool)
 import Godot.Core
-import Godot.Interface
 import Godot.VirtualMethod (EngineClass, engineClassName)
 
 -- | The object as one of the class, if it is of that class or of one which is
@@ -17,14 +17,12 @@ import Godot.VirtualMethod (EngineClass, engineClassName)
 -- > key <- castTo inputEventKeyClass event
 castTo :: EngineClass p -> Obj c -> GodotM (Maybe (Obj p))
 castTo cls object = withContext $ \ctx -> do
-  let api = interface ctx
-  name <- stringName ctx (engineClassName cls)
-  tag <- classdbGetClassTag api name
-  if tag == nullPtr
-    then pure Nothing
-    else withObject object $ \pointer -> do
-      cast <- objectCastTo api pointer tag
-      pure (if cast == nullPtr then Nothing else Just (unsafeRetypeObject object))
+  -- @Object.is_class@, as the class tags of the interface do not tell the
+  -- classes of extensions apart from their parents.
+  is <-
+    runGodot ctx $
+      callMethodReturning "Object" "is_class" 3927539163 object [argString ctx (engineClassName cls)]
+  pure (if toBool (is :: Word8) then Just (unsafeRetypeObject object) else Nothing)
 
 -- | The nearest class which is known, for an object of the class with the given
 -- name. A class which is not known, such as one of an extension, is followed to

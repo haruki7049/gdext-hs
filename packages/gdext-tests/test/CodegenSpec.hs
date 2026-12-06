@@ -447,6 +447,9 @@ spec = do
       types `shouldSatisfy` isInfixOf "type Node = Obj (ObjectTag (NodeTag ()))"
       types `shouldSatisfy` (not . isInfixOf "type Object =")
 
+    it "names the classes which the type of an object lists" $
+      types `shouldSatisfy` isInfixOf "instance (ObjectClass sub) => ObjectClass (NodeTag sub) where\n  classChain = ownClass \"Node\""
+
     it "takes objects of derived classes as ones of a class" $ do
       types `shouldSatisfy` isInfixOf "asNode :: Obj (ObjectTag (NodeTag sub)) -> Node"
       types `shouldSatisfy` isInfixOf "asObject :: Obj c -> Object"
@@ -487,6 +490,9 @@ spec = do
       node `shouldSatisfy` isInfixOf "a1 <- S.objectArgument \"argument 1 of nodeSignalPicked\" T.resourceClass v1"
       node `shouldSatisfy` isInfixOf "a2 <- S.anyObjectArgument \"argument 2 of nodeSignalPicked\" v2"
       node `shouldSatisfy` isInfixOf "V.VariantString x -> Just x; V.VariantStringName x -> Just x"
+
+    it "passes the arguments on as Variants, for emitting" $
+      node `shouldSatisfy` isInfixOf "(\\send a0 a1 a2 a3 -> send [V.VariantFloat a0, V.VariantObject (fmap O.asObject a1), V.VariantObject a2, V.VariantString a3])"
 
     it "leaves out signals with pointers" $
       node `shouldSatisfy` (not . isInfixOf "nodeSignalRaw")

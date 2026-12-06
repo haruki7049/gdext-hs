@@ -1,22 +1,40 @@
 {-# LANGUAGE ExistentialQuantification #-}
 {-# LANGUAGE ForeignFunctionInterface #-}
-{-# LANGUAGE ScopedTypeVariables #-}
 
 -- | Registration of an extension class whose instances carry a Haskell state,
 -- which the library keeps (see "Godot.Lifecycle").
 --
 -- The parent class is a value of "Godot.ClassTags", and virtual methods are
 -- implemented with their descriptions in @Godot.Virtuals.A@ to
--- @Godot.Virtuals.Z@, which also fix the types of the arguments and results:
+-- @Godot.Virtuals.Z@, which also fix the types of the arguments and results.
+-- Methods, properties and signals of the class itself are made with
+-- "Godot.Member" and "Godot.Signal".
 --
--- > ClassSpec
--- >   { className = "Spinner",
--- >     parentClass = node2DClass,
--- >     lifecycle = AtReady ready,
--- >     virtuals = [virtual nodeVirtualProcess process]
--- >   }
+-- The class has a type of its own, which lists the classes it is derived from
+-- and ends with a type for itself, so that its signals are not emitted on, or
+-- connected to, other objects of the parent class:
+--
+-- > data SpinnerTag sub
+-- >
+-- > type SpinnerClasses = ObjectTag (NodeTag (CanvasItemTag (Node2DTag (SpinnerTag ()))))
+-- >
+-- > spinnerClass :: ExtensionClass SpinnerClasses
+-- > spinnerClass = extensionClass "Spinner" node2DClass asNode2D
+-- >
+-- > spinnerSpec :: ClassSpec Spinner
+-- > spinnerSpec =
+-- >   ClassSpec
+-- >     { thisClass = spinnerClass,
+-- >       lifecycle = AtReady ready,
+-- >       virtuals = [virtual nodeVirtualProcess process],
+-- >       methods = [],
+-- >       signals = []
+-- >     }
 -- >
 -- > process :: Ref Spinner -> Double -> GodotM ()
+--
+-- A class without a type of its own has the one of its parent, with
+-- @extensionClass \"Spinner\" node2DClass id@.
 module Godot.Class
   ( ClassSpec (..),
     Lifecycle (..),
@@ -32,14 +50,20 @@ module Godot.Class
     unsafeBeforeReady,
     EngineClass,
     unsafeEngineClass,
+    ExtensionClass,
+    extensionClass,
+    classOf,
     VirtualMethod,
+    Method,
+    Property,
+    SignalDeclaration,
     registerClass,
     guarded,
   )
 where
 
-import Control.Exception (SomeException, catch, displayException)
 import Control.Monad (forM, forM_, unless)
+import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Word (Word32, Word8)
 import Foreign.Ptr (FunPtr, Ptr, castPtr, freeHaskellFunPtr, nullFunPtr, nullPtr)
 import Foreign.StablePtr
@@ -51,10 +75,13 @@ import Foreign.StablePtr
   )
 import Foreign.Storable (peek)
 import Godot.Core
+import Godot.Guard
 import Godot.Interface
 import Godot.Lifecycle
+import Godot.Member
+import Godot.Registration
+import Godot.ValueType.Internal
 import Godot.VirtualMethod
-import System.IO (hPutStrLn, stderr)
 
 type CreateInstance = Ptr () -> Word8 -> IO (Ptr ())
 
@@ -81,12 +108,16 @@ foreign import ccall safe "hs_gd_register_class"
 
 -- | A class of an extension. The virtual methods have to belong to the parent
 -- class or to one which it is derived from.
-data ClassSpec s = forall p. ClassSpec
-  { className :: String,
-    parentClass :: EngineClass p,
-    -- | When and how the state of an instance is made
-    lifecycle :: Lifecycle p s,
-    virtuals :: [Virtual p s]
+data ClassSpec s = forall q. ClassSpec
+  { -- | The name, the parent and the type of the class
+    thisClass :: ExtensionClass q,
+    -- | When and how the state of an instance is made, and the properties
+    lifecycle :: Lifecycle q s,
+    virtuals :: [Virtual q s],
+    -- | The methods which scripts can call
+    methods :: [Method s],
+    -- | The signals of the class
+    signals :: [SignalDeclaration q]
   }
 
 foreign import ccall "wrapper"
@@ -101,35 +132,42 @@ foreign import ccall "wrapper"
 foreign import ccall "wrapper"
   wrapGetVirtual :: GetVirtual -> IO (FunPtr GetVirtual)
 
--- | Keeps Haskell exceptions from escaping into the engine, which would abort
--- the whole process.
-guarded :: String -> a -> IO a -> IO a
-guarded label fallback action =
-  action `catch` \(exception :: SomeException) -> do
-    hPutStrLn stderr ("[HASKELL] " ++ label ++ " failed: " ++ displayException exception)
-    pure fallback
+-- | The getter and the setter of the property, and the action which registers
+-- it once they are
+propertyParts :: Property s -> (Method s, Method s, Context -> Ptr () -> IO ())
+propertyParts (Property name t get set) =
+  ( method getterName (returns t) (fmap get . getState),
+    method setterName (arg "value" t noMore) (\ref value -> modifyState ref (set value)),
+    \ctx classPointer -> registerProperty ctx classPointer name (typeInfo t) setterName getterName
+  )
+  where
+    getterName = "get_" ++ name
+    setterName = "set_" ++ name
 
 -- | Registers the class and returns the action that unregisters it.
 registerClass :: ClassSpec s -> GodotM (GodotM ())
-registerClass (ClassSpec registered base life implementations) = withContext $ \ctx -> do
+registerClass (ClassSpec this life implementations ownMethods ownSignals) = withContext $ \ctx -> do
   let api = interface ctx
+      registered = extensionClassName this
+      parentName = extensionClassParent this
   name <- stringName ctx registered
-  parent <- stringName ctx (engineClassName base)
+  parent <- stringName ctx parentName
 
-  methods <- forM (methodNames life implementations) $ \method -> do
-    methodName <- stringName ctx method
+  -- The virtual methods which the engine asks for
+  overrides <- forM (methodNames life implementations) $ \overridden -> do
+    methodName <- stringName ctx overridden
     callback <- wrapCallVirtual $ \instancePtr arguments result ->
-      guarded method () $ do
+      guarded overridden () $ do
         releasePendingValues ctx
         made <- deRefStablePtr (castPtrToStablePtr instancePtr)
-        runGodot ctx (dispatch life implementations method made arguments result)
+        runGodot ctx (dispatch life implementations overridden made arguments result)
     pure (methodName, callback)
 
   create <- wrapCreateInstance $ \_classData notifyPostInitialize ->
     guarded "create_instance" nullPtr $ do
       pointer <- classdbConstructObject2 api parent
       releasePendingValues ctx
-      object <- requireObject ("new " ++ engineClassName base) (borrowedObject pointer)
+      object <- requireObject ("new " ++ parentName) (borrowedObject pointer)
       made <- runGodot ctx (createInstance life (unsafeRetypeObject object))
       stable <- newStablePtr made
       objectSetInstance api pointer name (castStablePtrToPtr stable)
@@ -146,7 +184,7 @@ registerClass (ClassSpec registered base life implementations) = withContext $ \
     guarded "get_virtual" nullFunPtr $ do
       -- Equal StringNames share their data, so the pointers can be compared.
       wanted <- peek (castPtr requested :: Ptr (Ptr ()))
-      matches <- forM methods $ \(methodName, callback) -> do
+      matches <- forM overrides $ \(methodName, callback) -> do
         candidate <- peek (castPtr methodName)
         pure [callback | candidate == wanted]
       pure $ case concat matches of
@@ -162,9 +200,22 @@ registerClass (ClassSpec registered base life implementations) = withContext $ \
     destroyInstance
     getVirtual
 
+  releases <- newIORef []
+  let stateOf instancePtr = deRefStablePtr (castPtrToStablePtr instancePtr) >>= instanceState
+      add ownMethod = do
+        release <- registerMethod ctx name registered stateOf ownMethod
+        modifyIORef' releases (release :)
+  mapM_ (registerSignal ctx name) ownSignals
+  mapM_ add ownMethods
+  forM_ (map propertyParts (lifecycleProperties life)) $ \(getter, setter, declare) -> do
+    add getter
+    add setter
+    declare ctx name
+
   pure $ liftIO $ do
     classdbUnregisterExtensionClass api (library ctx) name
     freeHaskellFunPtr create
     freeHaskellFunPtr destroyInstance
     freeHaskellFunPtr getVirtual
-    forM_ methods (freeHaskellFunPtr . snd)
+    forM_ overrides (freeHaskellFunPtr . snd)
+    readIORef releases >>= sequence_

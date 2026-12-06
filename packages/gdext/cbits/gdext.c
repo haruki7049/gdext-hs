@@ -73,3 +73,49 @@ void hs_gd_create_callable(
   };
   create(r_callable, &info);
 }
+
+int hs_gd_property_info_size(void) { return (int)sizeof(GDExtensionPropertyInfo); }
+
+void hs_gd_fill_property_info(
+    GDExtensionPropertyInfo *r_info,
+    int type,
+    GDExtensionStringNamePtr name,
+    GDExtensionStringNamePtr class_name,
+    uint32_t hint,
+    GDExtensionStringPtr hint_string,
+    uint32_t usage) {
+  r_info->type = (GDExtensionVariantType)type;
+  r_info->name = name;
+  r_info->class_name = class_name;
+  r_info->hint = hint;
+  r_info->hint_string = hint_string;
+  r_info->usage = usage;
+}
+
+/* infos[0] describes the result, and the arguments follow. */
+void hs_gd_register_method(
+    GDExtensionInterfaceClassdbRegisterExtensionClassMethod register_method,
+    GDExtensionClassLibraryPtr p_library,
+    GDExtensionConstStringNamePtr class_name,
+    GDExtensionStringNamePtr method_name,
+    GDExtensionClassMethodCall call,
+    GDExtensionClassMethodPtrCall ptrcall,
+    GDExtensionBool has_return,
+    GDExtensionPropertyInfo *infos,
+    uint32_t argument_count) {
+  GDExtensionClassMethodArgumentMetadata metadata[argument_count + 1];
+  for (uint32_t i = 0; i <= argument_count; i++)
+    metadata[i] = GDEXTENSION_METHOD_ARGUMENT_METADATA_NONE;
+  GDExtensionClassMethodInfo info = {
+      .name = method_name,
+      .call_func = call,
+      .ptrcall_func = ptrcall,
+      .method_flags = GDEXTENSION_METHOD_FLAGS_DEFAULT,
+      .has_return_value = has_return,
+      .return_value_info = &infos[0],
+      .argument_count = argument_count,
+      .arguments_info = &infos[1],
+      .arguments_metadata = metadata,
+  };
+  register_method(p_library, class_name, &info);
+}
