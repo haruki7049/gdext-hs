@@ -14,8 +14,9 @@ import Data.List (intercalate)
 import Game.Font (Cell (..))
 import qualified Game.Font as Font
 import Godot.Builtin.P (packedVector2ArrayNew, packedVector2ArrayPushBack)
-import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, getState, modifyState, virtual)
+import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, extensionClass, getState, modifyState, virtual)
 import Godot.ClassTags (node2DClass)
+import Godot.ClassTypes (Control, Label, Node, Node2D, Polygon2D, Tween, asControl, asNode, asObject)
 import Godot.Classes.C
   ( canvasItemDrawArc,
     canvasItemDrawCircle,
@@ -45,6 +46,7 @@ import Godot.Classes.N
     nodeAddChild,
     nodeCreateTween,
     nodeGetChildCount,
+    nodeGetTree,
     nodeSetName,
   )
 import Godot.Classes.O (osGetName, osGetProcessorCount, osSingleton)
@@ -61,11 +63,14 @@ import Godot.Classes.R
   ( renderingServerSetDefaultClearColor,
     renderingServerSingleton,
   )
+import Godot.Classes.S (sceneTreeCreateTimer)
 import Godot.Classes.T (tweenSetParallel, tweenTweenProperty)
-import Godot.Core (Color (..), GodotM, Object, Rect2 (..), Vector2 (..))
+import Godot.Core (Color (..), GodotM, Rect2 (..), Vector2 (..))
 import Godot.Enums.H (HorizontalAlignment (..))
 import Godot.Enums.N (NodeInternalMode (..))
 import Godot.Enums.T (TweenEaseType (..), TweenTransitionType (..))
+import Godot.Signals.S (sceneTreeTimerSignalTimeout)
+import Godot.Task (await, noArguments, startTask)
 import Godot.Utility (gdPrint, gdRandfRange, gdRandomize)
 import Godot.Variant (Variant (VariantString, VariantVector2))
 import Godot.Virtuals.C (canvasItemVirtualDraw)
@@ -76,7 +81,7 @@ import Godot.Virtuals.N (nodeVirtualProcess)
 -- | State of one @HelloEcho@ node: what @_ready@ has built, and the time which
 -- has passed since.
 data Hello = Hello
-  { self :: Object,
+  { self :: Node2D,
     scene :: Scene,
     clock :: Clock
   }
@@ -86,11 +91,11 @@ data Scene = Scene
   { screen :: Vector2,
     blockSize :: Float,
     blocks :: [Block],
-    title :: Object
+    title :: Label
   }
 
 data Block = Block
-  { blockNode :: Object,
+  { blockNode :: Polygon2D,
     blockPlacement :: Placement
   }
 
@@ -100,9 +105,9 @@ data Placement = Placement
     home :: Vector2
   }
 
-data Clock = Clock
-  { elapsed :: Double,
-    echoes :: Int
+-- | The time which has passed, in seconds.
+newtype Clock = Clock
+  { elapsed :: Double
   }
 
 -- | The class registered as @HelloEcho@, derived from @Node2D@. The argument is
@@ -110,18 +115,19 @@ data Clock = Clock
 helloEcho :: String -> ClassSpec Hello
 helloEcho version =
   ClassSpec
-    { className = "HelloEcho",
-      parentClass = node2DClass,
+    { thisClass = extensionClass "HelloEcho" node2DClass id,
       lifecycle = AtReady (ready version),
       virtuals =
         [ virtual nodeVirtualProcess process,
           virtual canvasItemVirtualDraw draw
-        ]
+        ],
+      methods = [],
+      signals = []
     }
 
 -- Virtual methods -------------------------------------------------------------
 
-ready :: String -> Object -> GodotM Hello
+ready :: String -> Node2D -> GodotM Hello
 ready version root = do
   gdRandomize
   displayServer <- displayServerSingleton
@@ -132,8 +138,8 @@ ready version root = do
 
   Rect2 _ size@(Vector2 width _) <- canvasItemGetViewportRect root
 
-  heading <- addLabel root "Hello, Godot! (from Haskell)" 48 headingColor
-  placeControl heading (headingRect size)
+  heading <- addLabel (asNode root) "Hello, Godot! (from Haskell)" 48 headingColor
+  placeControl (asControl heading) (headingRect size)
   controlSetPivotOffset heading (Vector2 (width / 2) 36)
 
   let (side, placements) = layoutWord size word
@@ -142,7 +148,7 @@ ready version root = do
     nodeSetName node (blockName index)
     start <- randomPoint size
     node2DSetPosition node start
-    addChild root node
+    addChild (asNode root) (asNode node)
     pure (Block node placement)
 
   assemble root built
@@ -152,20 +158,21 @@ ready version root = do
   cpus <- osGetProcessorCount os
   display <- displayServerGetName displayServer
   let details = describe version osName cpus display (length built)
-  footer <- addLabel root (footerText details) 18 footerColor
-  placeControl footer (footerRect size)
+  footer <- addLabel (asNode root) (footerText details) 18 footerColor
+  placeControl (asControl footer) (footerRect size)
 
   children <- nodeGetChildCount root False
   say (readyMessage children)
   mapM_ say details
+  startTask root (echoes root 1)
 
-  pure (Hello root (Scene size side built heading) (Clock 0 0))
+  pure (Hello root (Scene size side built heading) (Clock 0))
 
 process :: Ref Hello -> Double -> GodotM ()
 process ref delta = do
   hello <- getState ref
   let current = scene hello
-      (next, due) = tick delta (clock hello)
+      next = tick delta (clock hello)
       now = elapsed next
 
   forM_ (blocks current) $ \block ->
@@ -175,13 +182,21 @@ process ref delta = do
   controlSetScale (title current) titleScale
   canvasItemSetModulate (title current) titleColor
 
-  forM_ due $ \number -> do
+  modifyState ref (\h -> h {clock = next})
+  canvasItemQueueRedraw (self hello)
+
+-- | Prints an echo message every 'echoInterval' seconds, numbered from the given
+-- number. The task waits for a timer of the tree and ends with the node.
+echoes :: Node2D -> Int -> GodotM ()
+echoes root number = do
+  tree <- nodeGetTree root
+  timer <- maybe (pure Nothing) (\found -> sceneTreeCreateTimer found echoInterval True False False) tree
+  forM_ timer $ \due -> do
+    await due sceneTreeTimerSignalTimeout noArguments
     engine <- engineSingleton
     fps <- engineGetFramesPerSecond engine
     say (echoMessage number fps)
-
-  modifyState ref (\h -> h {clock = next})
-  canvasItemQueueRedraw (self hello)
+    echoes root (number + 1)
 
 -- | Draws behind the children.
 draw :: Ref Hello -> GodotM ()
@@ -195,30 +210,30 @@ draw ref = do
 say :: String -> GodotM ()
 say text = gdPrint (VariantString text) []
 
-addChild :: Object -> Object -> GodotM ()
+addChild :: Node -> Node -> GodotM ()
 addChild parent child =
   -- Without a readable name, and not as an internal node
-  nodeAddChild parent child False NodeInternalModeDisabled
+  nodeAddChild parent (Just child) False NodeInternalModeDisabled
 
 -- | A centered label, added to the node.
-addLabel :: Object -> String -> Int64 -> Color -> GodotM Object
+addLabel :: Node -> String -> Int64 -> Color -> GodotM Label
 addLabel parent text fontSize color = do
   label <- newLabel
   labelSetText label text
   controlAddThemeFontSizeOverride label "font_size" fontSize
   controlAddThemeColorOverride label "font_color" color
   labelSetHorizontalAlignment label HorizontalAlignmentCenter
-  addChild parent label
+  addChild parent (asNode label)
   pure label
 
-placeControl :: Object -> Rect2 -> GodotM ()
+placeControl :: Control -> Rect2 -> GodotM ()
 placeControl control (Rect2 position size) = do
   -- Neither call keeps the offsets of the anchors.
   controlSetPosition control position False
   controlSetSize control size False
 
 -- | A square polygon centered on its own position.
-newBlock :: Float -> GodotM Object
+newBlock :: Float -> GodotM Polygon2D
 newBlock side = do
   node <- newPolygon2D
   points <- packedVector2ArrayNew
@@ -228,21 +243,22 @@ newBlock side = do
   pure node
 
 -- | Moves every block to its place in the word with a tween bound to the node.
-assemble :: Object -> [Block] -> GodotM ()
+assemble :: Node2D -> [Block] -> GodotM ()
 assemble node built = do
-  tween <- nodeCreateTween node
+  made <- nodeCreateTween node
   -- All tweeners run at the same time.
-  _ <- tweenSetParallel tween True
-  forM_ built $ \block -> do
-    let placement = blockPlacement block
-    tweenPosition tween (blockNode block) (home placement) 1.4 (assemblyDelay placement)
+  forM_ made $ \tween -> do
+    _ <- tweenSetParallel tween True
+    forM_ built $ \block -> do
+      let placement = blockPlacement block
+      tweenPosition tween (blockNode block) (home placement) 1.4 (assemblyDelay placement)
 
 -- | Moves a @Node2D@ to the target, overshooting a little before it settles.
 tweenPosition ::
   -- | The tween
-  Object ->
+  Tween ->
   -- | The node to move
-  Object ->
+  Polygon2D ->
   Vector2 ->
   -- | Duration in seconds
   Double ->
@@ -250,12 +266,13 @@ tweenPosition ::
   Double ->
   GodotM ()
 tweenPosition tween node target duration delay = do
-  tweener <-
-    tweenTweenProperty tween node "position" (VariantVector2 target) duration
-  -- Each setter returns the tweener again.
-  _ <- propertyTweenerSetTrans tweener TweenTransitionTypeBack
-  _ <- propertyTweenerSetEase tweener TweenEaseTypeOut
-  void (propertyTweenerSetDelay tweener delay)
+  made <-
+    tweenTweenProperty tween (Just (asObject node)) "position" (VariantVector2 target) duration
+  forM_ made $ \tweener -> do
+    -- Each setter returns the tweener again.
+    _ <- propertyTweenerSetTrans tweener TweenTransitionTypeBack
+    _ <- propertyTweenerSetEase tweener TweenEaseTypeOut
+    void (propertyTweenerSetDelay tweener delay)
 
 randomPoint :: Vector2 -> GodotM Vector2
 randomPoint (Vector2 width height) = do
@@ -263,14 +280,14 @@ randomPoint (Vector2 width height) = do
   y <- gdRandfRange 0 (realToFrac height)
   pure (Vector2 (realToFrac x) (realToFrac y))
 
-applyPose :: Object -> Pose -> GodotM ()
+applyPose :: Polygon2D -> Pose -> GodotM ()
 applyPose node pose = do
   polygon2DSetColor node (poseColor pose)
   node2DSetScale node (Vector2 (poseScale pose) (poseScale pose))
   node2DSetRotation node (poseRotation pose)
 
 -- | Draws one shape. Only valid while the item is being drawn (@_draw@).
-render :: Object -> Shape -> GodotM ()
+render :: Node2D -> Shape -> GodotM ()
 render item shape =
   case shape of
     -- An antialiased full circle of 96 points
@@ -359,14 +376,9 @@ echoMessage number fps =
 echoInterval :: Double
 echoInterval = 1.5
 
--- | Advances the clock, and tells the number of the echo which has become due.
-tick :: Double -> Clock -> (Clock, Maybe Int)
-tick delta Clock {elapsed = before, echoes = count}
-  | due > count = (Clock now due, Just due)
-  | otherwise = (Clock now count, Nothing)
-  where
-    now = before + delta
-    due = floor (now / echoInterval)
+-- | Advances the clock.
+tick :: Double -> Clock -> Clock
+tick delta (Clock before) = Clock (before + delta)
 
 -- | How a block looks at a moment.
 data Pose = Pose

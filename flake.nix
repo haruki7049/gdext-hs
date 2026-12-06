@@ -65,9 +65,50 @@
               buildInputs = (old.buildInputs or [ ]) ++ buildInputs;
             });
 
-          # Loads the files of every package but the examples with HLS, as an
-          # editor does, except Setup.hs and SetupHooks.hs, which belong to no
-          # component. hswlroots and its tests are buildable on Linux only.
+          # The packages which are buildable on Linux only
+          linuxOnly = [
+            "hswlroots"
+            "hswlroots-tests"
+            "gdcompositor"
+            "vr-sandbox"
+          ];
+
+          # Plays an example of the game in a window-less Godot with the library which
+          # Nix has built, and checks that its smoke test passes. The project of the
+          # example is copied, as Godot writes into it.
+          smokeCheck =
+            {
+              name,
+              package,
+              library,
+              gdextension,
+              variable,
+              flags ? "",
+            }:
+            pkgs.runCommand "smoke-${name}"
+              {
+                nativeBuildInputs = [ pkgs.godotPackages_4_5.godot ];
+              }
+              ''
+                export HOME=$TMPDIR
+                cp -R ${inputs.self}/packages/example-${name}/godot project
+                chmod -R u+w project
+                mkdir -p project/bin/linux project/.godot
+                cp "$(find ${package}/lib -name '${library}')" project/bin/linux/
+                # Without the extension list, Godot crashes on the first import of a
+                # project whose extension registers a class (godotengine/godot#111645).
+                echo 'res://${gdextension}' >project/.godot/extension_list.cfg
+                godot --headless --path project --import
+                ${variable}=1 godot --headless ${flags} --path project --quit-after 100000 2>&1 | tee log
+                grep -qF '[SMOKE] PASS' log
+                touch $out
+              '';
+
+          # Loads the files of every package with HLS, as an editor does, except
+          # Setup.hs and SetupHooks.hs, which belong to no component, and the
+          # plugin/Extension.hs of the examples, whose Template Haskell splice makes
+          # HLS link the foreign wrappers of gdext, which it cannot. The packages
+          # which are buildable on Linux only are left out on other systems.
           hlsCheck =
             pkgs.runCommandCC "default-hls"
               {
@@ -87,11 +128,17 @@
 
                 printf 'packages:\n' >cabal.project
                 printf '  ./packages/%s\n' \
-                  gdext gdext-codegen gdext-tests hswlroots hswlroots-tests >>cabal.project
+                  gdext gdext-codegen gdext-tests example-echo-hello/haskell example-tetris/haskell \
+                  ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "hswlroots hswlroots-tests example-gdcompositor/haskell example-vr-sandbox/haskell"} \
+                  >>cabal.project
+                # The test suites of the examples are in the packages of the examples.
+                printf 'tests: True\n' >>cabal.project
 
                 files=$(find \
                   packages/gdext/src packages/gdext-codegen/src packages/gdext-tests/test \
-                  ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots-tests/test"} \
+                  packages/example-echo-hello/haskell/src packages/example-tetris/haskell/src \
+                  packages/example-tetris/haskell/test \
+                  ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots-tests/test packages/example-gdcompositor/haskell/src packages/example-gdcompositor/haskell/test packages/example-vr-sandbox/haskell/src packages/example-vr-sandbox/haskell/test"} \
                   -name '*.hs')
 
                 # HLS runs cabal through a script which it writes to its cache, and
@@ -106,25 +153,35 @@
               '';
         in
         {
-          # Build every package but the examples, and run its test suite, in
-          # `nix flake check`. The examples are left out until they are migrated
-          # to the current API (#34). hswlroots and its tests are buildable on Linux
+          # Build every package, and run its test suite, in `nix flake check`. Load
+          # the files of the packages with HLS, and play the examples which have a
+          # smoke test. The packages in `linuxOnly` and the smoke tests are for Linux
           # only.
           checks =
             lib.mapAttrs' (n: v: lib.nameValuePair "build-${n}" v) (
               lib.filterAttrs (
-                n: _:
-                !(builtins.elem n [
-                  "echo-hello"
-                  "gdcompositor"
-                  "tetris"
-                  "vr-sandbox"
-                ])
-                && (pkgs.stdenv.hostPlatform.isLinux || !(lib.hasPrefix "hswlroots" n))
+                n: _: pkgs.stdenv.hostPlatform.isLinux || !(builtins.elem n linuxOnly)
               ) self'.packages
             )
             // {
               default-hls = hlsCheck;
+            }
+            // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+              smoke-tetris = smokeCheck {
+                name = "tetris";
+                package = self'.packages.tetris;
+                library = "libtetris-plugin.so";
+                gdextension = "tetris.gdextension";
+                variable = "TETRIS_SMOKE";
+              };
+              smoke-vr-sandbox = smokeCheck {
+                name = "vr-sandbox";
+                package = self'.packages.vr-sandbox;
+                library = "libvr-sandbox-plugin.so";
+                gdextension = "vr-sandbox.gdextension";
+                variable = "VR_SANDBOX_SMOKE";
+                flags = "--xr-mode off";
+              };
             };
 
           treefmt = {
@@ -166,10 +223,12 @@
                 });
             };
 
-            # The C libraries and tools which hswlroots and its tests need at build
-            # time.
+            # The C libraries and tools which hswlroots, its tests and gdcompositor need
+            # at build time.
             settings.hswlroots.custom = withCLibraries;
             settings.hswlroots-tests.custom = withCLibraries;
+            # gdcompositor makes images with Vulkan.
+            settings.gdcompositor.custom = withCLibraries;
 
             devShell = {
               enable = true;
