@@ -1,8 +1,16 @@
 module VrSandbox.HandSpec (spec) where
 
 import Godot.Types (Vector3 (..))
-import Test.Hspec
+import Test.Hspec (Spec, describe, it, shouldBe)
 import VrSandbox.Hand
+  ( ControllerReading (ControllerReading),
+    Reading (Reading, position, source),
+    Source (BareHand, Controller),
+    TrackedReading (TrackedReading),
+    TrackingSource (..),
+    closed,
+    select,
+  )
 
 controller :: Double -> ControllerReading
 controller = ControllerReading (Vector3 1 1 1)
