@@ -16,6 +16,11 @@ import Data.List (minimumBy)
 import Data.Ord (comparing)
 import Godot.Types (Vector3 (..))
 import VrSandbox.Hand
+  ( Reading (position, source),
+    Source,
+    closed,
+    distance,
+  )
 
 type BallId = Int
 
