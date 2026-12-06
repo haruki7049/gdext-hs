@@ -21,7 +21,7 @@ library
 
   build-depends:
     , aeson
-    , base               >=4.18 && <5
+    , base               <5
     , bytestring
     , Cabal              >=3.18 && <3.19
     , Cabal-hooks        >=3.18 && <3.19
