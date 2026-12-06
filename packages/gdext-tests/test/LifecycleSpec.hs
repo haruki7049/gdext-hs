@@ -53,6 +53,9 @@ spec = describe "Lifecycle" $ do
   it "has the state from the creation on, for objects which are not nodes" $
     run (const (AtCreation (\_ -> pure 0))) ["_process"] `shouldReturn` ["process 1"]
 
+  it "has the state of a class with properties from the creation on" $
+    run (const (AtCreationWith [] (\_ -> pure 0))) ["_process"] `shouldReturn` ["process 1"]
+
   it "skips the methods with the state if making it fails" $ do
     seen <- newIORef []
     let life = AtReady (\_ -> fail "no")

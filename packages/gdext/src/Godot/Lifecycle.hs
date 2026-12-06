@@ -22,6 +22,8 @@ module Godot.Lifecycle
     -- * Instances
     Instance,
     createInstance,
+    instanceState,
+    lifecycleProperties,
     methodNames,
     dispatch,
   )
@@ -33,6 +35,7 @@ import Data.List (nub)
 import Data.Maybe (isNothing)
 import Foreign.Ptr (Ptr)
 import Godot.Core
+import Godot.ValueType.Internal (Property)
 import Godot.VirtualMethod
 
 -- | The state of an instance. It can be read and changed at any time. Methods of
@@ -65,6 +68,14 @@ data Lifecycle p s
   | -- | When the object is created. For classes which are not nodes, which are
     -- never ready.
     AtCreation (Obj p -> GodotM s)
+  | -- | Like 'AtCreation', for a class with properties (see "Godot.Member"),
+    -- which the engine sets right after it has created an object. A node keeps
+    -- what it only finds in @_ready@ in @Maybe@ fields of the state.
+    --
+    -- The editor shows the properties and saves them without running the class,
+    -- except that the engine makes an object to read their default values, so
+    -- the function which makes the state runs in the editor too.
+    AtCreationWith [Property s] (Obj p -> GodotM s)
 
 -- | An implementation of a virtual method for a class derived from @p@.
 data Virtual p s = Virtual
@@ -117,8 +128,19 @@ createInstance :: Lifecycle p s -> Obj p -> GodotM (Instance p s)
 createInstance lifecycle object = do
   first <- case lifecycle of
     AtReady _ -> pure Nothing
-    AtCreation make -> make object >>= fmap (Just . Ref) . liftIO . newIORef
+    AtCreation make -> made make
+    AtCreationWith _ make -> made make
   Instance object <$> liftIO (newIORef first)
+  where
+    made make = make object >>= fmap (Just . Ref) . liftIO . newIORef
+
+-- | The state, if it has been made
+instanceState :: Instance p s -> IO (Maybe (Ref s))
+instanceState (Instance _ cell) = readIORef cell
+
+lifecycleProperties :: Lifecycle p s -> [Property s]
+lifecycleProperties (AtCreationWith properties _) = properties
+lifecycleProperties _ = []
 
 -- | The virtual methods which a class with these has to offer to the engine.
 methodNames :: Lifecycle p s -> [Virtual p s] -> [String]
@@ -126,7 +148,7 @@ methodNames lifecycle virtuals = nub (made ++ map virtualName virtuals)
   where
     made = case lifecycle of
       AtReady _ -> ["_ready"]
-      AtCreation _ -> []
+      _ -> []
 
 -- | Runs the method with the name on the instance, given the pointers to the
 -- arguments and the one for the result. If several implement it, they run in

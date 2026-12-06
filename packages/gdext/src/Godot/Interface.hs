@@ -119,7 +119,13 @@ data Interface = Interface
     -- | Takes a C struct, so it is only passed on to a C helper.
     callableCustomCreate :: FunPtr (),
     -- | Returns a C struct, so it is only passed on to a C helper.
-    getGodotVersion2 :: FunPtr ()
+    getGodotVersion2 :: FunPtr (),
+    -- | Takes a C struct, so it is only passed on to a C helper.
+    classdbRegisterExtensionClassMethod :: FunPtr (),
+    classdbRegisterExtensionClassProperty :: Ptr () -> Ptr () -> Ptr () -> Ptr () -> Ptr () -> IO (),
+    classdbRegisterExtensionClassSignal :: Ptr () -> Ptr () -> Ptr () -> Ptr () -> Int64 -> IO (),
+    variantCanConvertStrict :: CInt -> CInt -> IO Word8,
+    variantConstruct :: CInt -> Ptr () -> Ptr (Ptr ()) -> Int32 -> Ptr () -> IO ()
   }
 
 foreign import ccall "dynamic"
@@ -183,6 +189,39 @@ foreign import ccall "dynamic"
     Ptr () ->
     Ptr () ->
     Ptr (Ptr ()) ->
+    Ptr () ->
+    IO ()
+
+foreign import ccall "dynamic"
+  mkRegisterProperty ::
+    FunPtr (Ptr () -> Ptr () -> Ptr () -> Ptr () -> Ptr () -> IO ()) ->
+    Ptr () ->
+    Ptr () ->
+    Ptr () ->
+    Ptr () ->
+    Ptr () ->
+    IO ()
+
+foreign import ccall "dynamic"
+  mkRegisterSignal ::
+    FunPtr (Ptr () -> Ptr () -> Ptr () -> Ptr () -> Int64 -> IO ()) ->
+    Ptr () ->
+    Ptr () ->
+    Ptr () ->
+    Ptr () ->
+    Int64 ->
+    IO ()
+
+foreign import ccall "dynamic"
+  mkCanConvert :: FunPtr (CInt -> CInt -> IO Word8) -> CInt -> CInt -> IO Word8
+
+foreign import ccall "dynamic"
+  mkVariantConstruct ::
+    FunPtr (CInt -> Ptr () -> Ptr (Ptr ()) -> Int32 -> Ptr () -> IO ()) ->
+    CInt ->
+    Ptr () ->
+    Ptr (Ptr ()) ->
+    Int32 ->
     Ptr () ->
     IO ()
 
@@ -285,6 +324,11 @@ loadInterface getProcAddress =
     <*> lookupFunction "classdb_register_extension_class5"
     <*> lookupFunction "callable_custom_create2"
     <*> lookupFunction "get_godot_version2"
+    <*> lookupFunction "classdb_register_extension_class_method"
+    <*> load mkRegisterProperty "classdb_register_extension_class_property"
+    <*> load mkRegisterSignal "classdb_register_extension_class_signal"
+    <*> load mkCanConvert "variant_can_convert_strict"
+    <*> load mkVariantConstruct "variant_construct"
   where
     load :: (FunPtr f -> f) -> String -> IO f
     load wrap name = wrap . castFunPtr <$> lookupFunction name

@@ -17,11 +17,24 @@
 -- thread. On another one, the rules of Godot for threads apply to what the
 -- function does: for example, it must not touch the nodes of the active scene
 -- tree.
+--
+-- A class of an extension declares signals of its own with 'signal', names them
+-- in its 'Godot.Class.ClassSpec' with 'declare', and emits them with 'emit':
+--
+-- > died :: ObjectSignal PlayerClasses (Int64 -> GodotM ())
+-- > died = signal "died" (arg "score" int noMore)
+-- >
+-- > emit self died 7
 module Godot.Signal
   ( -- * Signals
     ObjectSignal,
     signalName,
     unsafeSignal,
+
+    -- * Signals of extension classes
+    signal,
+    declare,
+    emit,
 
     -- * Connections
     Connection,
@@ -45,6 +58,7 @@ module Godot.Signal
 where
 
 import Control.Exception (Exception (..), throwIO)
+import Control.Monad (void)
 import Data.Bits ((.|.))
 import Data.Int (Int64)
 import Data.Proxy (Proxy (..))
@@ -54,8 +68,8 @@ import Foreign.Marshal.Alloc (free, mallocBytes)
 import Foreign.Marshal.Array (peekArray)
 import Foreign.Ptr (FunPtr, Ptr, castPtr, intPtrToPtr, nullFunPtr, ptrToIntPtr)
 import Foreign.Storable (poke)
+import Godot.Builtin.S (signalEmit, signalNewObjectStringName)
 import Godot.Cast (castTo)
-import Godot.Class (guarded)
 import Godot.ClassTypes (asObject)
 import Godot.Classes.O (objectConnect, objectDisconnect, objectGetInstanceId, objectIsConnected)
 import Godot.Connections
@@ -63,29 +77,69 @@ import Godot.Core
 import qualified Godot.Enumeration as E
 import Godot.Enums.E (Error (ErrorOk))
 import Godot.Enums.O (ObjectConnectFlags (..))
+import Godot.Guard (guarded)
 import Godot.Handle (newHandle)
 import Godot.Interface
+import Godot.Member.Internal (SignalDeclaration (..), Signature (..))
+import Godot.ValueType.Internal (Info)
 import Godot.Variant (Variant (..), peekVariant)
 import Godot.VirtualMethod (EngineClass)
 
 -- | A signal of the class @p@ and of those derived from it. @f@ is the type of
 -- the functions which can be connected to it, such as @Double -> GodotM ()@.
-data ObjectSignal p f = ObjectSignal String (f -> [Variant] -> GodotM ())
+data ObjectSignal p f
+  = ObjectSignal
+      String
+      -- | The names and the types of the arguments, for a signal which a class
+      -- of an extension declares
+      [(String, Info)]
+      -- | Calls a function with the arguments
+      (f -> [Variant] -> GodotM ())
+      -- | The function which passes its arguments on, for emitting
+      (([Variant] -> GodotM ()) -> f)
 
 -- | The name in the engine, such as @timeout@
 signalName :: ObjectSignal p f -> String
-signalName (ObjectSignal name _) = name
+signalName (ObjectSignal name _ _ _) = name
 
 -- | A signal by its name, for one which has no description, such as one of a
 -- script or of another extension. The function gets the arguments as they are.
 -- Nothing checks that there is such a signal.
 unsafeSignal :: String -> ObjectSignal p ([Variant] -> GodotM ())
-unsafeSignal name = ObjectSignal name id
+unsafeSignal name = ObjectSignal name [] id id
 
--- | A signal with the way to call a function with its arguments. Nothing checks
--- it against the engine.
-unsafeTypedSignal :: String -> (f -> [Variant] -> GodotM ()) -> ObjectSignal p f
-unsafeTypedSignal = ObjectSignal
+-- | A signal with the way to call a function with its arguments, and the
+-- function which passes its arguments on. Nothing checks it against the engine.
+unsafeTypedSignal :: String -> (f -> [Variant] -> GodotM ()) -> (([Variant] -> GodotM ()) -> f) -> ObjectSignal p f
+unsafeTypedSignal name = ObjectSignal name []
+
+-- | A signal of a class of an extension, with the names and the types of its
+-- arguments. The annotation of the type fixes the class it belongs to.
+signal :: String -> Signature () f -> ObjectSignal p f
+signal name signature = ObjectSignal name (signatureArguments signature) call (signatureCollect signature ())
+  where
+    count = length (signatureArguments signature)
+    call function given
+      | length given /= count = wrongArguments name given
+      | otherwise = do
+          decoded <- signatureDecode signature function 0 given
+          case decoded of
+            Left index -> failure ("Unexpected type of argument " ++ show index ++ " of " ++ name)
+            Right run -> void run
+
+-- | The signal as one which a class registers.
+declare :: ObjectSignal p f -> SignalDeclaration p
+declare (ObjectSignal name arguments _ _) = SignalDeclaration name arguments
+
+-- | Emits the signal on the object, with the arguments which follow:
+--
+-- > emit self died 7
+emit :: Obj p -> ObjectSignal p f -> f
+emit object (ObjectSignal name _ _ collect) = collect $ \given -> do
+  -- Methods with any number of arguments are only generated for the built-in
+  -- types, such as @Signal@.
+  emitted <- signalNewObjectStringName (Just (asObject object)) name
+  signalEmit emitted given
 
 -- | A connection which could not be made, or arguments of a signal which are not
 -- the ones its description says.
@@ -144,7 +198,7 @@ connect = connectWith []
 
 -- | Like 'connect', with options.
 connectWith :: [ConnectOption] -> Obj o -> ObjectSignal p f -> Obj p -> f -> GodotM Connection
-connectWith options owner (ObjectSignal name call) emitter function = withContext $ \ctx -> do
+connectWith options owner (ObjectSignal name _ call _) emitter function = withContext $ \ctx -> do
   let live = connections ctx
   ownerId <- instanceId ctx owner
   emitterId <- instanceId ctx emitter
