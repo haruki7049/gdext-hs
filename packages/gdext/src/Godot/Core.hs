@@ -100,7 +100,7 @@ import Foreign.Ptr (Ptr, castPtr, nullFunPtr, nullPtr)
 import Foreign.Storable (Storable (..))
 import qualified GHC.Foreign as GHC
 import GHC.IO.Encoding (utf8)
-import Godot.Connections (Connections, disconnections, newConnections)
+import Godot.Connections (Connections, Entry (entryReleased), disconnections, newConnections, takeEntries)
 import Godot.Handle
 import Godot.Interface
 import Godot.Object.Internal (Obj (..), unsafeRetypeObject)
@@ -200,6 +200,8 @@ freeContext :: Context -> IO ()
 freeContext ctx = do
   -- Signals must not call into an extension which is gone.
   disconnections (connections ctx) >>= sequence_
+  -- What the engine has not given up, such as callables which it still holds
+  takeEntries (connections ctx) >>= mapM_ entryReleased
   -- Releasing calls into the engine, which needs the cached names.
   closeHandleStore (handles ctx)
   cached <- readIORef (names ctx)

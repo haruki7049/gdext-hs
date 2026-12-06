@@ -1,5 +1,6 @@
--- | The functions which are connected to signals and have not been released. It
--- is hidden from the users of the library (see "Godot.Signal").
+-- | The functions which the engine calls through custom callables and which have
+-- not been released: those connected to signals and those of "Godot.Callable".
+-- It is hidden from the users of the library.
 module Godot.Connections
   ( Connections,
     Entry (..),
@@ -8,35 +9,56 @@ module Godot.Connections
     insertEntry,
     lookupEntry,
     removeEntry,
+    takeEntry,
+    takeEntries,
     disconnections,
+    isClosing,
     callbacks,
+    Callbacks (..),
   )
 where
 
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import qualified Data.IntMap.Strict as IntMap
+import Data.Word (Word8)
 import Foreign.Ptr (FunPtr, Ptr)
 
 data Entry = Entry
   { -- | What the entry is for, to report its failures
     entryLabel :: String,
-    -- | Runs the function, given the pointers to the arguments and their number
-    entryInvoke :: Ptr (Ptr ()) -> Int -> IO (),
+    -- | Runs the function, given the pointers to the arguments, their number,
+    -- the pointer to the result and the one to the @GDExtensionCallError@
+    entryInvoke :: Ptr (Ptr ()) -> Int -> Ptr () -> Ptr () -> IO (),
     -- | Takes the connection down
-    entryDisconnect :: IO ()
+    entryDisconnect :: IO (),
+    -- | Runs once the engine has given up the callable
+    entryReleased :: IO (),
+    -- | Whether the callable can still be called
+    entryValid :: IO Bool
   }
 
 type CallCallback = Ptr () -> Ptr (Ptr ()) -> Word -> Ptr () -> Ptr () -> IO ()
 
 type FreeCallback = Ptr () -> IO ()
 
+type ValidCallback = Ptr () -> IO Word8
+
+-- | The functions which the engine calls for a custom callable
+data Callbacks = Callbacks
+  { onCall :: FunPtr CallCallback,
+    onFree :: FunPtr FreeCallback,
+    onValid :: FunPtr ValidCallback
+  }
+
 data Connections = Connections
   { entries :: IORef (Int, IntMap.IntMap Entry),
-    madeCallbacks :: IORef (Maybe (FunPtr CallCallback, FunPtr FreeCallback))
+    madeCallbacks :: IORef (Maybe Callbacks),
+    -- | Whether the extension is being unloaded
+    closing :: IORef Bool
   }
 
 newConnections :: IO Connections
-newConnections = Connections <$> newIORef (1, IntMap.empty) <*> newIORef Nothing
+newConnections = Connections <$> newIORef (1, IntMap.empty) <*> newIORef Nothing <*> newIORef False
 
 -- | A key which no other entry has had. It is never zero.
 reserveKey :: Connections -> IO Int
@@ -59,13 +81,31 @@ change connections f =
         -- and with it the function.
         changed `seq` ((next, changed), ())
 
--- | The actions which take down the connections which are left.
+-- | Removes the entry and yields it, so that only one caller gets it.
+takeEntry :: Connections -> Int -> IO (Maybe Entry)
+takeEntry connections key =
+  atomicModifyIORef' (entries connections) $ \(next, live) ->
+    let remaining = IntMap.delete key live
+     in remaining `seq` ((next, remaining), IntMap.lookup key live)
+
+-- | Removes every entry and yields them.
+takeEntries :: Connections -> IO [Entry]
+takeEntries connections =
+  atomicModifyIORef' (entries connections) $ \(next, live) -> ((next, IntMap.empty), IntMap.elems live)
+
+-- | Marks the extension as being unloaded, and yields the actions which take
+-- down the connections which are left.
 disconnections :: Connections -> IO [IO ()]
-disconnections connections = map entryDisconnect . IntMap.elems . snd <$> readIORef (entries connections)
+disconnections connections = do
+  writeIORef (closing connections) True
+  map entryDisconnect . IntMap.elems . snd <$> readIORef (entries connections)
+
+isClosing :: Connections -> IO Bool
+isClosing = readIORef . closing
 
 -- | The callbacks of the engine, which the action makes the first time. They are
 -- never freed, as the engine may still hold calls which it has put off.
-callbacks :: Connections -> IO (FunPtr CallCallback, FunPtr FreeCallback) -> IO (FunPtr CallCallback, FunPtr FreeCallback)
+callbacks :: Connections -> IO Callbacks -> IO Callbacks
 callbacks connections make = do
   made <- readIORef (madeCallbacks connections)
   case made of

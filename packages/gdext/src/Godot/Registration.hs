@@ -8,16 +8,15 @@ module Godot.Registration
   )
 where
 
-import Control.Exception (bracket)
-import Control.Monad (forM, forM_, unless)
-import Data.Int (Int32, Int64)
+import Control.Monad (unless)
+import Data.Int (Int64)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Word (Word32, Word8)
 import Foreign.C.Types (CInt (..))
 import Foreign.Marshal.Alloc (allocaBytes)
-import Foreign.Marshal.Utils (fromBool, toBool)
-import Foreign.Ptr (FunPtr, Ptr, castPtr, freeHaskellFunPtr, plusPtr)
-import Foreign.Storable (peek, peekElemOff, poke, pokeByteOff)
+import Foreign.Marshal.Utils (fromBool)
+import Foreign.Ptr (FunPtr, Ptr, freeHaskellFunPtr, plusPtr)
+import Godot.Call
 import Godot.Core
 import Godot.Guard
 import Godot.Interface
@@ -25,7 +24,6 @@ import Godot.Lifecycle (Ref)
 import Godot.Member.Internal
 import qualified Godot.Support as S
 import Godot.ValueType.Internal
-import Godot.Variant (Variant, peekVariant)
 
 type Call = Ptr () -> Ptr () -> Ptr (Ptr ()) -> Int64 -> Ptr () -> Ptr () -> IO ()
 
@@ -104,34 +102,8 @@ registerMethod ctx classPointer cls stateOf (Method name signature function) = d
           Just ref -> action ref
           Nothing -> fail "The state of the instance has not been made"
 
-  call <- wrapCall $ \_userdata instancePointer given givenCount result callError -> do
-    -- @GDExtensionCallError@ holds the code, the argument and what was expected.
-    let report :: Int32 -> Int -> Int -> IO ()
-        report code index expected = do
-          poke (castPtr callError) code
-          pokeByteOff callError 4 (fromIntegral index :: Int32)
-          pokeByteOff callError 8 (fromIntegral expected :: Int32)
-    report 0 0 0
-    releasePendingValues ctx
-    guarded label () $
-      if fromIntegral givenCount < count
-        then report 4 0 count
-        else
-          if fromIntegral givenCount > count
-            then report 3 0 count
-            else do
-              let refuse index = report 2 index (fromIntegral (infoType (snd (arguments !! index))))
-              values <- forM (zip [0 ..] arguments) $ \(index, (_, info)) ->
-                peekElemOff given index >>= converted ctx (infoType info) >>= maybe (pure (Left index)) (pure . Right)
-              case sequence values of
-                Left index -> refuse index
-                Right accepted -> onState instancePointer $ \ref -> runGodot ctx $ do
-                  decoded <- signatureDecode signature (function ref) 0 accepted
-                  case decoded of
-                    Left index -> liftIO (refuse index)
-                    Right run -> do
-                      Returned value _ <- run
-                      liftIO $ forM_ (signatureResult signature) $ \_ -> S.returnVariant ctx result value
+  call <- wrapCall $ \_userdata instancePointer given givenCount result callError ->
+    answerCall ctx label signature (\run -> onState instancePointer (run . function)) given (fromIntegral givenCount) result callError
 
   ptrCall <- wrapPtrCall $ \_userdata instancePointer given result -> do
     releasePendingValues ctx
@@ -161,30 +133,6 @@ registerMethod ctx classPointer cls stateOf (Method name signature function) = d
       (fromIntegral count)
 
   pure (freeHaskellFunPtr call >> freeHaskellFunPtr ptrCall)
-
--- | The Variant at the pointer as one of the wanted type, converted as the
--- engine converts arguments, or nothing if it cannot be.
-converted :: Context -> CInt -> Ptr () -> IO (Maybe Variant)
-converted ctx wanted pointer = do
-  let api = interface ctx
-  actual <- variantTypeOf ctx pointer
-  -- Any type is wanted, or there is no object.
-  if wanted == 0 || actual == wanted || (wanted == 24 && actual == 0)
-    then Just <$> peekVariant ctx pointer
-    else do
-      possible <- toBool <$> variantCanConvertStrict api actual wanted
-      if not possible
-        then pure Nothing
-        else allocaBytes 24 $ \result ->
-          allocaBytes 12 $ \callError ->
-            allocaBytes 8 $ \arguments -> do
-              poke arguments pointer
-              bracket
-                (variantConstruct api wanted result arguments 1 callError)
-                (\_ -> variantDestroy api result)
-                $ \_ -> do
-                  code <- peek (castPtr callError) :: IO Int32
-                  if code == 0 then Just <$> peekVariant ctx result else pure Nothing
 
 -- | Registers the property, whose getter and setter have to be registered
 -- already.

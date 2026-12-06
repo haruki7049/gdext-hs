@@ -28,11 +28,14 @@ library
   ghc-options:      -haddock
   hs-source-dirs:   src
   other-modules:
+    Godot.Call
     Godot.Connections
+    Godot.Custom
     Godot.Guard
     Godot.Member.Internal
     Godot.Object.Internal
     Godot.Registration
+    Godot.Signal.Internal
     Godot.ValueType.Internal
 
   exposed-modules:
@@ -63,6 +66,7 @@ library
     Godot.Builtin.X
     Godot.Builtin.Y
     Godot.Builtin.Z
+    Godot.Callable
     Godot.Cast
     Godot.Class
     Godot.Classes.A
@@ -184,6 +188,7 @@ library
     Godot.Signals.Z
     Godot.Singletons
     Godot.Support
+    Godot.Task
     Godot.Types
     Godot.Utility
     Godot.ValueType
