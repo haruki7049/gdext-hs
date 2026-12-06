@@ -15,7 +15,6 @@ import Godot.ClassTags (node3DClass, openXRInterfaceClass, xrHandTrackerClass)
 import Godot.ClassTypes
   ( Mesh,
     MeshInstance3D,
-    Node3D,
     Node3DTag,
     NodeTag,
     OpenXRInterface,
@@ -82,6 +81,34 @@ import Godot.Classes.S
 import Godot.Classes.V (viewportSetUseXr)
 import Godot.Classes.W (newWorldEnvironment, worldEnvironmentSetEnvironment)
 import Godot.Classes.X
+  ( newXRCamera3D,
+    newXRController3D,
+    newXRControllerTracker,
+    newXRHandTracker,
+    newXROrigin3D,
+    xrController3DGetFloat,
+    xrHandTrackerGetHandJointFlags,
+    xrHandTrackerGetHandJointTransform,
+    xrHandTrackerGetHandTrackingSource,
+    xrHandTrackerGetHasTrackingData,
+    xrHandTrackerSetHandJointFlags,
+    xrHandTrackerSetHandJointTransform,
+    xrHandTrackerSetHandTrackingSource,
+    xrHandTrackerSetHasTrackingData,
+    xrInterfaceIsInitialized,
+    xrNode3DGetHasTrackingData,
+    xrNode3DSetPoseName,
+    xrNode3DSetTracker,
+    xrPositionalTrackerSetInput,
+    xrPositionalTrackerSetPose,
+    xrServerAddTracker,
+    xrServerFindInterface,
+    xrServerGetTracker,
+    xrServerRemoveTracker,
+    xrServerSingleton,
+    xrTrackerSetTrackerName,
+    xrTrackerSetTrackerType,
+  )
 import Godot.Core (Basis (..), Color (..), GodotM, Obj, ObjectTag, Transform3D (..), Vector3 (..))
 import Godot.Enumeration (flags, fromRaw)
 import Godot.Enums.D (DisplayServerVSyncMode (..))
@@ -97,8 +124,29 @@ import Godot.Variant (Variant (VariantFloat, VariantString))
 import Godot.Virtuals.N (nodeVirtualPhysicsProcess)
 import System.Environment (lookupEnv)
 import VrSandbox.Grab
+  ( Effect (..),
+    Grab,
+    heldElsewhere,
+    newGrab,
+    step,
+  )
 import VrSandbox.Hand
+  ( ControllerReading (ControllerReading),
+    Reading (source),
+    Source (..),
+    TrackedReading (TrackedReading),
+    distance,
+    positionKnown,
+    select,
+    trackingSourceOf,
+  )
 import VrSandbox.Judge
+  ( Sample (Sample),
+    SmokeLog (frame),
+    judge,
+    newSmokeLog,
+    verdict,
+  )
 import qualified VrSandbox.Smoke as Smoke
 
 -- | State of one @VrSandbox@ node: what @_ready@ builds, and what changes while
