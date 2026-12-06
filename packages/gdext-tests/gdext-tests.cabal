@@ -31,6 +31,7 @@ test-suite tests
     MonadSpec
     ObjectCacheSpec
     ObjectClassSpec
+    TaskSpec
 
   hs-source-dirs:   test
   ghc-options:      -threaded -j
