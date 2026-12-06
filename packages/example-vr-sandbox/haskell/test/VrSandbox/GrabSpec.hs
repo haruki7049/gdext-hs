@@ -3,8 +3,18 @@ module VrSandbox.GrabSpec (spec) where
 import Data.List (mapAccumL)
 import Godot.Types (Vector3 (..))
 import Test.Hspec
-import VrSandbox.Grab
+  ( Spec,
+    describe,
+    expectationFailure,
+    it,
+    shouldBe,
+    shouldSatisfy,
+  )
+import VrSandbox.Grab (BallId, Effect (..), newGrab, step)
 import VrSandbox.Hand
+  ( Reading (Reading),
+    Source (BareHand, Controller),
+  )
 
 balls :: [(BallId, Vector3)]
 balls = [(0, Vector3 0 1 0), (1, Vector3 0.1 1 0)]
