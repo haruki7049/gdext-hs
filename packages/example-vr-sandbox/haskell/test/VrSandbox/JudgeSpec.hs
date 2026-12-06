@@ -1,8 +1,14 @@
 module VrSandbox.JudgeSpec (spec) where
 
 import Godot.Types (Vector3 (..))
-import Test.Hspec
+import Test.Hspec (Spec, describe, it, shouldBe)
 import VrSandbox.Judge
+  ( Sample (Sample),
+    SmokeLog (frame, landed, passed),
+    judge,
+    newSmokeLog,
+    verdict,
+  )
 import qualified VrSandbox.Smoke as Smoke
 
 -- | A ball at the height and depth, moving up and forward with the speeds.
