@@ -5,6 +5,9 @@ throw them. It registers the `VrSandbox` node, which is the main scene of the
 project. There is no GDScript: the node builds the scene, starts rendering to
 the headset, reads the hands and moves the balls.
 
+For scripts, the node has the signal `ball_released(index, velocity)`, which it
+emits when a hand lets go of a ball.
+
 It targets PC VR on Linux, with OpenXR. The target device is a Meta Quest 3
 connected with [WiVRn](https://github.com/WiVRn/WiVRn).
 

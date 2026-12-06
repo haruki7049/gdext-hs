@@ -71,7 +71,11 @@ local Godot executable, under `dist-newstyle`.
 | `Godot.Virtuals.A` to `Z` | Virtual methods which a class can implement | `nodeVirtualProcess` |
 | `Godot.ClassTags` | The classes of the engine as parents | `node2DClass` |
 | `Godot.Variant` | The `Variant` type | `VariantString` |
-| `Godot.Types` | `Object`, `Vector2`, `Color` and the other types | `Rect2` |
+| `Godot.Types` | `Vector2`, `Color` and the other types of values | `Rect2` |
+| `Godot.ClassTypes` | The types of the objects of the classes | `Node2D` |
+| `Godot.Kinds.A` to `Z` | Which class of a group an object is of | `inputEventKind` |
+| `Godot.Signals.A` to `Z` | Signals of the classes | `sceneTreeTimerSignalTimeout` |
+| `Godot.Api` | Every module above in one | |
 
 The letter of a module is the first one of the class or type name. A method
 takes the object first. Names are made of the class or type name and the name in
@@ -83,11 +87,11 @@ call takes it. The setup of an extension and the virtual methods of its classes
 are written in this monad:
 
 ```haskell
-ready :: Object -> GodotM State
+ready :: Node2D -> GodotM State
 ready node = do
   label <- newLabel
   labelSetHorizontalAlignment label HorizontalAlignmentCenter
-  nodeAddChild node label False NodeInternalModeDisabled
+  nodeAddChild node (Just label) False NodeInternalModeDisabled
   pure (State label)
 ```
 
@@ -115,8 +119,8 @@ ready node = do
   `virtual nodeVirtualProcess process`, where `process` is a
   `Ref State -> Double -> GodotM ()`. The description fixes the types of the
   arguments and of the result, and the parent class has to be the one of the
-  method or derived from it, so mistakes do not compile. Objects are passed as
-  `Object`. A call which does not reach an implementation, because there is no
+  method or derived from it, so mistakes do not compile. A call which does not reach an
+  implementation, because there is no
   state yet or the implementation failed, yields zero, an empty value or a null
   object.
 
@@ -124,6 +128,20 @@ ready node = do
   description. `unsafeVirtual` implements them with the raw pointers, and
   `unsafeEngineClass` names a parent which has no value, such as another class of
   an extension. Nothing checks either of them.
+
+- An object has the type of its class, such as `Label` or `Node2D`, and a function
+  takes the objects of the classes derived from the one it names; `asNode` and
+  the like take an object as one of an ancestor class. Where there can be no
+  object, as for a result which the engine may leave out, the type is a `Maybe`.
+  `castTo` and the functions of `Godot.Kinds.A` to `Z` find out the class of an
+  object.
+
+- A class of an extension registers methods, properties and signals of its own
+  with `Godot.Member` and `Godot.Signal`, which scripts can use. `startTask` and
+  `await` of `Godot.Task` write code which waits for a signal and goes on
+  afterwards, as `await` does in GDScript. This example waits for a timer of the
+  tree to print the echo messages. `Godot.Callable` makes callables from
+  functions which return values, such as for `Array.sort_custom`.
 
 - `RefCounted` objects and values such as arrays are released automatically.
 

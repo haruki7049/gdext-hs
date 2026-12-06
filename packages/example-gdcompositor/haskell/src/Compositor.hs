@@ -25,13 +25,26 @@ import Compositor.Visibility (Rect (..), seen)
 import Compositor.Vulkan (initVulkan, probeDmabuf, renderNode)
 import Control.Monad (forM, forM_, join, unless, when)
 import Data.Either (isRight)
+import Data.Int (Int64)
 import Data.List (find, partition)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Word (Word32, Word8)
 import Foreign.Ptr (Ptr, intPtrToPtr, nullPtr)
 import GHC.Clock (getMonotonicTimeNSec)
-import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, getState, updateState, virtual)
+import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, extensionClass, getState, updateState, virtual)
 import Godot.ClassTags (node2DClass)
+import Godot.ClassTypes
+  ( CanvasItemTag,
+    InputEvent,
+    Node2DTag,
+    NodeTag,
+    ShaderMaterial,
+    Sprite2D,
+    Texture2DRD,
+    asMaterial,
+    asNode2D,
+    asTexture2D,
+  )
 import Godot.Classes.C (canvasItemGetViewportRect, canvasItemSetMaterial, canvasItemSetZIndex)
 import Godot.Classes.I
   ( inputEventIsEcho,
@@ -46,7 +59,6 @@ import Godot.Classes.N
     nodeAddChild,
     nodeQueueFree,
   )
-import Godot.Classes.O (objectIsClass)
 import Godot.Classes.R
   ( renderingDeviceGetDriverResource,
     renderingServerGetRenderingDevice,
@@ -64,12 +76,17 @@ import Godot.Classes.S
     sprite2DSetTexture,
   )
 import Godot.Classes.T (newTexture2DRD, texture2DRDSetTextureRdRid)
-import Godot.Core (GodotM, MonadIO (..), Object (..), RID (..), Rect2 (..), Vector2 (..), borrowedObject)
+import Godot.Core (GodotM, MonadIO (..), Obj, ObjectTag, RID (..), Rect2 (..), Vector2 (..))
 import Godot.Enums.K (Key)
 import Godot.Enums.M (MouseButton)
 import Godot.Enums.N (NodeInternalMode (..))
 import Godot.Enums.R (RenderingDeviceDriverResource (..))
+import Godot.Kinds.I (InputEventKind (..), inputEventKind)
+import Godot.Member (arg, noMore)
+import Godot.Signal (ObjectSignal, declare, emit)
+import qualified Godot.Signal as Signal
 import Godot.Utility (gdPrint)
+import Godot.ValueType (int)
 import Godot.Variant (Variant (VariantString))
 import Godot.Virtuals.N (nodeVirtualExitTree, nodeVirtualInput, nodeVirtualProcess)
 import System.Environment (lookupEnv)
@@ -87,7 +104,7 @@ import Wlroots.XdgShell
 -- shows, and, for a client which draws in shared memory, the images behind it.
 -- A client which hands over DMA-BUFs has no ring: its memory is the image.
 data View = View
-  { viewTexture :: Object,
+  { viewTexture :: Texture2DRD,
     viewSize :: (Int, Int),
     viewRing :: Maybe Ring
   }
@@ -100,7 +117,7 @@ data Window = Window
     windowToplevel :: Ptr Toplevel,
     windowSurface :: Ptr Surface,
     -- | The sprite which shows the window, while it is mapped
-    windowSprite :: Maybe Object,
+    windowSprite :: Maybe Sprite2D,
     windowView :: Maybe View,
     -- | The latest buffer of the client, held until it has been copied. wlroots
     -- lets go of it by itself right after the commit.
@@ -130,7 +147,7 @@ newWindow identifier toplevel surface =
 data State = State
   { shellListener :: Maybe Listener,
     -- | The material which makes a sprite opaque, made when it is first needed
-    opaqueMaterial :: Maybe Object,
+    opaqueMaterial :: Maybe ShaderMaterial,
     -- | The windows in the order they are stacked, the front one last
     windows :: [Window],
     nextId :: WindowId,
@@ -149,7 +166,7 @@ data State = State
 
 -- | The compositor of one node.
 data World = World
-  { parent :: Object,
+  { parent :: Self,
     presenter :: Presenter,
     display :: Ptr Display,
     loop :: Ptr EventLoop,
@@ -199,18 +216,35 @@ takeFromWindow w identifier f = atomicModifyIORef' (state w) $ \s ->
 
 -- Class -----------------------------------------------------------------------
 
+-- | The type of the @GdCompositor@ node, which ends the list of the classes it
+-- is derived from, so that its signals cannot be emitted on other nodes.
+data GdCompositorTag sub
+
+type Self = Obj (ObjectTag (NodeTag (CanvasItemTag (Node2DTag (GdCompositorTag ())))))
+
+type CompositorSignal sub f = ObjectSignal (ObjectTag (NodeTag (CanvasItemTag (Node2DTag (GdCompositorTag sub))))) f
+
+-- | Emitted when a window is shown, with its number.
+windowOpened :: CompositorSignal sub (Int64 -> GodotM ())
+windowOpened = Signal.signal "window_opened" (arg "window" int noMore)
+
+-- | Emitted when the client of a window destroys it, with its number.
+windowClosed :: CompositorSignal sub (Int64 -> GodotM ())
+windowClosed = Signal.signal "window_closed" (arg "window" int noMore)
+
 -- | The class registered as @GdCompositor@, derived from @Node2D@.
 gdCompositor :: ClassSpec Phase
 gdCompositor =
   ClassSpec
-    { className = "GdCompositor",
-      parentClass = node2DClass,
+    { thisClass = extensionClass "GdCompositor" node2DClass asNode2D,
       lifecycle = AtReady (fmap Running . start),
       virtuals =
         [ virtual nodeVirtualProcess $ \ref delta -> running ref (process delta),
-          virtual nodeVirtualInput $ \ref event -> running ref (input event),
+          virtual nodeVirtualInput $ \ref event -> running ref (forM_ event . flip input),
           virtual nodeVirtualExitTree $ \ref -> updateState ref (Stopped,) >>= whileRunning stop
-        ]
+        ],
+      methods = [],
+      signals = [declare windowOpened, declare windowClosed]
     }
 
 say :: String -> GodotM ()
@@ -232,12 +266,10 @@ whileRunning action current = case current of
 presenterOf :: GodotM Presenter
 presenterOf = do
   server <- renderingServerSingleton
-  device <- renderingServerGetRenderingDevice server
-  case device of
-    Object pointer _
-      | pointer == nullPtr ->
-          fail "The compositor needs a Vulkan renderer (Forward+ or Mobile): Godot has no RenderingDevice"
-    _ -> pure ()
+  found <- renderingServerGetRenderingDevice server
+  device <- case found of
+    Just available -> pure available
+    Nothing -> fail "The compositor needs a Vulkan renderer (Forward+ or Mobile): Godot has no RenderingDevice"
   let handle index = intPtrToPtr . fromIntegral <$> renderingDeviceGetDriverResource device index (RID 0) 0
   vkDevice <- handle RenderingDeviceDriverResourceVulkanDevice
   vkPhysical <- handle RenderingDeviceDriverResourceVulkanPhysicalDevice
@@ -262,7 +294,7 @@ offerDmabuf displayPtr = do
   where
     reason = either (\code -> "This GPU does not take DMA-BUFs (code " ++ show code ++ ")") (const "There is no DRM render node, so DMA-BUFs are not offered")
 
-start :: Object -> GodotM World
+start :: Self -> GodotM World
 start object = do
   presenterValue <- presenterOf
   displayPtr <- displayCreate
@@ -379,9 +411,10 @@ onMap w identifier = do
   shown <- length . filter (isJust . windowSprite) . windows <$> readState w
   let offset = placement shown
   node2DSetPosition sprite (Vector2 offset offset)
-  nodeAddChild (parent w) sprite False NodeInternalModeDisabled
+  nodeAddChild (parent w) (Just sprite) False NodeInternalModeDisabled
   modifyWindow w identifier (\x -> x {windowSprite = Just sprite, windowDirty = True})
   focusWindow w identifier
+  emit (parent w) windowOpened (fromIntegral identifier)
 
 -- | The surface is no longer shown. The window may be mapped again.
 onUnmap :: World -> WindowId -> GodotM ()
@@ -403,6 +436,7 @@ onUnmap w identifier = do
 onDestroy :: World -> WindowId -> GodotM ()
 onDestroy w identifier = do
   onUnmap w identifier
+  emit (parent w) windowClosed (fromIntegral identifier)
   withWindow w identifier (mapM_ unlisten . windowListeners)
   modifyState w (\s -> s {windows = filter ((/= identifier) . windowId) (windows s)})
 
@@ -477,17 +511,17 @@ viewOf w identifier = do
 
 -- | The texture of the view, or a new one for the sprite, made when it first
 -- shows something.
-textureOf :: Maybe View -> Object -> GodotM Object
+textureOf :: Maybe View -> Sprite2D -> GodotM Texture2DRD
 textureOf view sprite = case view of
   Just current -> pure (viewTexture current)
   Nothing -> do
     created <- newTexture2DRD
-    sprite2DSetTexture sprite created
+    sprite2DSetTexture sprite (Just (asTexture2D created))
     pure created
 
 -- | Makes the sprite show the first pixels of its texture, as many as the
 -- window has. The texture of a DMA-BUF may be wider than that.
-showRegion :: Object -> (Int, Int) -> GodotM ()
+showRegion :: Sprite2D -> (Int, Int) -> GodotM ()
 showRegion sprite (width, height) = do
   sprite2DSetRegionEnabled sprite True
   sprite2DSetRegionRect
@@ -497,7 +531,7 @@ showRegion sprite (width, height) = do
 -- | Shows a buffer whose pixels the CPU copies, given the copy: its damaged box
 -- goes into the next image of the ring. That is a buffer in shared memory, or a
 -- DMA-BUF which is not imported.
-presentShared :: World -> WindowId -> Object -> Ptr Buffer -> (Ptr Word8 -> Int -> Box -> GodotM Bool) -> GodotM ()
+presentShared :: World -> WindowId -> Sprite2D -> Ptr Buffer -> (Ptr Word8 -> Int -> Box -> GodotM Bool) -> GodotM ()
 presentShared w identifier sprite current copy = do
   size@(width, height) <- bufferSize current
   old <- viewOf w identifier
@@ -522,7 +556,7 @@ presentShared w identifier sprite current copy = do
 -- locked while it does. If the GPU of Godot cannot take the buffer, or the import
 -- is switched off, the pixels are copied through the CPU instead. Returns False
 -- when the client has not finished drawing, so that the frame has to wait.
-presentDmabuf :: World -> WindowId -> Object -> Ptr Buffer -> Dmabuf -> GodotM Bool
+presentDmabuf :: World -> WindowId -> Sprite2D -> Ptr Buffer -> Dmabuf -> GodotM Bool
 presentDmabuf w identifier sprite current attributes = do
   working <- importWorks <$> readState w
   -- A client which draws with a GPU commits before the GPU is done. Showing the
@@ -609,27 +643,25 @@ windowAt w (Vector2 x y) = readState w >>= go . reverse . windows
           Nothing -> go rest
       _ -> go rest
 
-input :: Object -> World -> GodotM ()
+input :: InputEvent -> World -> GodotM ()
 input event w = do
-  motion <- objectIsClass event "InputEventMouseMotion"
-  button <- objectIsClass event "InputEventMouseButton"
-  key <- objectIsClass event "InputEventKey"
+  kind <- inputEventKind event
   time <- clock <$> readState w
-  if motion
-    then inputEventMouseGetPosition event >>= pointerMoved w time
-    else
-      if button
-        then do
-          position <- inputEventMouseGetPosition event
-          index <- inputEventMouseButtonGetButtonIndex event
-          pressed <- inputEventIsPressed event
-          pointerButton w time position index pressed
-        else when key $ do
-          code <- inputEventKeyGetPhysicalKeycode event
-          pressed <- inputEventIsPressed event
-          echo <- inputEventIsEcho event
-          -- The client repeats keys by itself
-          unless echo $ keyPressed w time code pressed
+  case kind of
+    InputEventKindInputEventMouseMotion motion ->
+      inputEventMouseGetPosition motion >>= pointerMoved w time
+    InputEventKindInputEventMouseButton button -> do
+      position <- inputEventMouseGetPosition button
+      index <- inputEventMouseButtonGetButtonIndex button
+      pressed <- inputEventIsPressed button
+      pointerButton w time position index pressed
+    InputEventKindInputEventKey key -> do
+      code <- inputEventKeyGetPhysicalKeycode key
+      pressed <- inputEventIsPressed key
+      echo <- inputEventIsEcho key
+      -- The client repeats keys by itself
+      unless echo $ keyPressed w time code pressed
+    _ -> pure ()
   -- What the clients are to hear of this goes out now, not with the next frame
   displayFlushClients (display w)
 
@@ -707,14 +739,14 @@ visibleWindows w ws = do
 -- | Makes the sprite ignore the alpha of its texture, or not. A DMA-BUF of a
 -- format without alpha has an unused byte where the alpha would be, and nothing
 -- says what is in it.
-setOpaque :: World -> WindowId -> Object -> Bool -> GodotM ()
+setOpaque :: World -> WindowId -> Sprite2D -> Bool -> GodotM ()
 setOpaque w identifier sprite wanted = do
   previous <- takeFromWindow w identifier (\x -> (x {windowOpaque = wanted}, windowOpaque x))
   when (previous == Just (not wanted)) $ do
     material <- if wanted then Just <$> opaqueMaterialOf w else pure Nothing
-    canvasItemSetMaterial sprite (fromMaybe (borrowedObject nullPtr) material)
+    canvasItemSetMaterial sprite (asMaterial <$> material)
 
-opaqueMaterialOf :: World -> GodotM Object
+opaqueMaterialOf :: World -> GodotM ShaderMaterial
 opaqueMaterialOf w = do
   made <- opaqueMaterial <$> readState w
   case made of
@@ -723,14 +755,14 @@ opaqueMaterialOf w = do
       shader <- newShader
       shaderSetCode shader "shader_type canvas_item;\nvoid fragment() { COLOR = vec4(texture(TEXTURE, UV).rgb, 1.0); }\n"
       material <- newShaderMaterial
-      shaderMaterialSetShader material shader
+      shaderMaterialSetShader material (Just shader)
       modifyState w (\s -> s {opaqueMaterial = Just material})
       pure material
 
 -- Output ----------------------------------------------------------------------
 
 -- | The size in pixels of the game which the node is in.
-viewportSize :: Object -> GodotM (Int, Int)
+viewportSize :: Obj (ObjectTag (NodeTag (CanvasItemTag a))) -> GodotM (Int, Int)
 viewportSize object = do
   Rect2 _ (Vector2 width height) <- canvasItemGetViewportRect object
   pure (screenSize width height)

@@ -38,11 +38,12 @@ import Compositor.Vulkan
 import Control.Monad (forM_)
 import Data.Word (Word32, Word8)
 import Foreign.Ptr (Ptr)
+import Godot.ClassTypes (RenderingDevice)
 import Godot.Classes.R
   ( renderingDeviceFreeRid,
     renderingDeviceTextureCreateFromExtension,
   )
-import Godot.Core (GodotM, MonadIO (..), Object, RID (..))
+import Godot.Core (GodotM, MonadIO (..), RID (..))
 import Godot.Enumeration (flags)
 import Godot.Enums.R (RenderingDeviceDataFormat (..), RenderingDeviceTextureSamples (..), RenderingDeviceTextureType (..), RenderingDeviceTextureUsageBits (..))
 import System.IO (hPutStrLn, stderr)
@@ -58,12 +59,12 @@ import Wlroots.Buffer
 -- | What is needed to hand images to Godot.
 data Presenter = Presenter
   { -- | The @RenderingDevice@ of Godot
-    device :: Object,
+    device :: RenderingDevice,
     -- | The things to free in a later frame
     graveyard :: IORef (Graveyard (GodotM ()))
   }
 
-newPresenter :: (MonadIO m) => Object -> m Presenter
+newPresenter :: (MonadIO m) => RenderingDevice -> m Presenter
 newPresenter rd = Presenter rd <$> newIORef Graveyard.empty
 
 -- | The frames which Godot may still be drawing with an image, after it has been

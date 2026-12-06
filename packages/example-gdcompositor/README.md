@@ -7,6 +7,9 @@ of the game are handed to the window under them.
 The `GdCompositor` node is the whole program: `hswlroots` speaks the protocol of
 Wayland, and `gdext` lets the node live in the unmodified Godot 4.5 of nixpkgs.
 
+For scripts, the node has the signals `window_opened(window)` and
+`window_closed(window)`, with the number of the window.
+
 ## Development
 
 Enter the development shell with `nix develop` (or direnv) at the repository

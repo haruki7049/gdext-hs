@@ -9,9 +9,26 @@ where
 import Control.Monad (forM, forM_, replicateM, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Int (Int64)
-import Foreign.Ptr (nullPtr)
-import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, getState, modifyState, virtual)
-import Godot.ClassTags (node3DClass)
+import Godot.Cast (castTo)
+import Godot.Class (ClassSpec (..), Lifecycle (AtReady), Ref, extensionClass, getState, modifyState, virtual)
+import Godot.ClassTags (node3DClass, openXRInterfaceClass, xrHandTrackerClass)
+import Godot.ClassTypes
+  ( Mesh,
+    MeshInstance3D,
+    Node3D,
+    Node3DTag,
+    NodeTag,
+    OpenXRInterface,
+    RigidBody3D,
+    Shape3D,
+    SphereMesh,
+    XRController3D,
+    XRControllerTracker,
+    XRHandTracker,
+    asMesh,
+    asNode3D,
+    asShape3D,
+  )
 import Godot.Classes.B (baseMaterial3DSetAlbedo, boxMeshSetSize, boxShape3DSetSize, newBoxMesh, newBoxShape3D)
 import Godot.Classes.C (collisionShape3DSetShape, newCollisionShape3D)
 import Godot.Classes.D
@@ -41,7 +58,7 @@ import Godot.Classes.N
     nodeGetTree,
     nodeGetViewport,
   )
-import Godot.Classes.O (objectIsClass, openXRInterfaceGetDisplayRefreshRate)
+import Godot.Classes.O (openXRInterfaceGetDisplayRefreshRate)
 import Godot.Classes.P (newPhysicsMaterial, physicsMaterialSetBounce)
 import Godot.Classes.R
   ( newRigidBody3D,
@@ -65,14 +82,17 @@ import Godot.Classes.S
 import Godot.Classes.V (viewportSetUseXr)
 import Godot.Classes.W (newWorldEnvironment, worldEnvironmentSetEnvironment)
 import Godot.Classes.X
-import Godot.Core (Basis (..), Color (..), GodotM, Object (..), Transform3D (..), Vector3 (..))
+import Godot.Core (Basis (..), Color (..), GodotM, Obj, ObjectTag, Transform3D (..), Vector3 (..))
 import Godot.Enumeration (flags, fromRaw)
 import Godot.Enums.D (DisplayServerVSyncMode (..))
 import Godot.Enums.E (EnvironmentAmbientSource (..), EnvironmentBGMode (..))
 import Godot.Enums.N (NodeInternalMode (..))
 import Godot.Enums.R (RigidBody3DFreezeMode (..))
 import Godot.Enums.X (XRHandTrackerHandJoint (..), XRHandTrackerHandJointFlags (..), XRHandTrackerHandTrackingSource (..), XRPoseTrackingConfidence (..), XRServerTrackerType (..))
+import Godot.Member (arg, noMore)
+import Godot.Signal (ObjectSignal, declare, emit, signal)
 import Godot.Utility (gdPrint)
+import Godot.ValueType (int, vector3)
 import Godot.Variant (Variant (VariantFloat, VariantString))
 import Godot.Virtuals.N (nodeVirtualPhysicsProcess)
 import System.Environment (lookupEnv)
@@ -84,9 +104,9 @@ import qualified VrSandbox.Smoke as Smoke
 -- | State of one @VrSandbox@ node: what @_ready@ builds, and what changes while
 -- the game runs.
 data Running = Running
-  { self :: Object,
+  { self :: Self,
     hands :: [Hand],
-    balls :: [Object],
+    balls :: [RigidBody3D],
     fakes :: Maybe Fakes,
     play :: Play
   }
@@ -96,7 +116,7 @@ data Play = Play
     grabs :: [Grab],
     -- | The OpenXR interface, while the physics rate still has to follow the
     -- refresh rate of the headset
-    pendingRate :: Maybe Object,
+    pendingRate :: Maybe OpenXRInterface,
     -- | What the smoke test has seen
     smokeLog :: SmokeLog
   }
@@ -105,30 +125,42 @@ data Play = Play
 data Hand = Hand
   { -- | The name of the tracker of the bare hand
     handName :: String,
-    controller :: Object,
-    controllerMarker :: Object,
+    controller :: XRController3D,
+    controllerMarker :: MeshInstance3D,
     -- | One marker for every joint of a bare hand
-    jointMarkers :: [Object]
+    jointMarkers :: [MeshInstance3D]
   }
 
 -- | The trackers which the smoke test registers
 data Fakes = Fakes
-  { fakeController :: Object,
-    fakeHand :: Object
+  { fakeController :: XRControllerTracker,
+    fakeHand :: XRHandTracker
   }
 
 changePlay :: Ref Running -> (Play -> Play) -> GodotM ()
 changePlay ref f = modifyState ref (\run -> run {play = f (play run)})
 
+-- | The type of the @VrSandbox@ node, which ends the list of the classes it is
+-- derived from, so that its signal cannot be emitted on other nodes.
+data VrSandboxTag sub
+
+type Self = Obj (ObjectTag (NodeTag (Node3DTag (VrSandboxTag ()))))
+
+-- | Emitted when a hand lets go of a ball, with the index of the ball and the
+-- velocity which it gets.
+ballReleased :: ObjectSignal (ObjectTag (NodeTag (Node3DTag (VrSandboxTag sub)))) (Int64 -> Vector3 -> GodotM ())
+ballReleased = signal "ball_released" (arg "index" int $ arg "velocity" vector3 noMore)
+
 -- | The class registered as @VrSandbox@, derived from @Node3D@.
 vrSandbox :: ClassSpec Running
 vrSandbox =
   ClassSpec
-    { className = "VrSandbox",
-      parentClass = node3DClass,
+    { thisClass = extensionClass "VrSandbox" node3DClass asNode3D,
       lifecycle = AtReady ready,
       virtuals =
-        [virtual nodeVirtualPhysicsProcess physicsProcess]
+        [virtual nodeVirtualPhysicsProcess physicsProcess],
+      methods = [],
+      signals = [declare ballReleased]
     }
 
 -- Dimensions ------------------------------------------------------------------
@@ -153,7 +185,7 @@ indexTipJoint = XRHandTrackerHandJointIndexFingerTip
 
 -- Virtual methods -------------------------------------------------------------
 
-ready :: Object -> GodotM Running
+ready :: Self -> GodotM Running
 ready node = do
   -- Only the value 1 turns it on, as VR_SANDBOX_SMOKE=0 or an empty one does not mean it.
   testing <- (== Just "1") <$> liftIO (lookupEnv "VR_SANDBOX_SMOKE")
@@ -190,11 +222,11 @@ physicsProcess ref delta = do
 
 -- Scene -----------------------------------------------------------------------
 
-addChild :: Object -> Object -> GodotM ()
-addChild parent child = nodeAddChild parent child False NodeInternalModeDisabled
+addChild :: Obj (ObjectTag (NodeTag a)) -> Obj (ObjectTag (NodeTag b)) -> GodotM ()
+addChild parent child = nodeAddChild parent (Just child) False NodeInternalModeDisabled
 
 -- | The floor, the light and the sky.
-buildSurroundings :: Object -> GodotM ()
+buildSurroundings :: Self -> GodotM ()
 buildSurroundings root = do
   environment <- newEnvironment
   environmentSetBackground environment EnvironmentBGModeColor
@@ -202,7 +234,7 @@ buildSurroundings root = do
   environmentSetAmbientSource environment EnvironmentAmbientSourceColor
   environmentSetAmbientLightColor environment (Color 0.45 0.47 0.55 1)
   world <- newWorldEnvironment
-  worldEnvironmentSetEnvironment world environment
+  worldEnvironmentSetEnvironment world (Just environment)
   addChild root world
 
   light <- newDirectionalLight3D
@@ -215,49 +247,49 @@ buildSurroundings root = do
   node3DSetPosition body (Vector3 0 (-0.5) 0)
   shape <- newBoxShape3D
   boxShape3DSetSize shape size
-  addShape body shape
+  addShape body (asShape3D shape)
   mesh <- newBoxMesh
   boxMeshSetSize mesh size
-  visual <- newVisual mesh (Color 0.32 0.34 0.38 1)
+  visual <- newVisual (asMesh mesh) (Color 0.32 0.34 0.38 1)
   addChild body visual
   addChild root body
 
-addShape :: Object -> Object -> GodotM ()
+addShape :: Obj (ObjectTag (NodeTag a)) -> Shape3D -> GodotM ()
 addShape body shape = do
   collision <- newCollisionShape3D
-  collisionShape3DSetShape collision shape
+  collisionShape3DSetShape collision (Just shape)
   addChild body collision
 
 -- | A node which shows the mesh in the color.
-newVisual :: Object -> Color -> GodotM Object
+newVisual :: Mesh -> Color -> GodotM MeshInstance3D
 newVisual mesh color = do
   visual <- newMeshInstance3D
-  meshInstance3DSetMesh visual mesh
+  meshInstance3DSetMesh visual (Just mesh)
   material <- newStandardMaterial3D
   baseMaterial3DSetAlbedo material color
-  geometryInstance3DSetMaterialOverride visual material
+  geometryInstance3DSetMaterialOverride visual (Just material)
   pure visual
 
-sphere :: Double -> GodotM Object
+sphere :: Double -> GodotM SphereMesh
 sphere radius = do
   mesh <- newSphereMesh
   sphereMeshSetRadius mesh radius
   sphereMeshSetHeight mesh (2 * radius)
   pure mesh
 
-buildBall :: Object -> Vector3 -> Color -> GodotM Object
+buildBall :: Self -> Vector3 -> Color -> GodotM RigidBody3D
 buildBall root start color = do
   body <- newRigidBody3D
   node3DSetPosition body start
   shape <- newSphereShape3D
   sphereShape3DSetRadius shape ballRadius
-  addShape body shape
+  addShape body (asShape3D shape)
   mesh <- sphere ballRadius
-  visual <- newVisual mesh color
+  visual <- newVisual (asMesh mesh) color
   addChild body visual
   bouncy <- newPhysicsMaterial
   physicsMaterialSetBounce bouncy 0.7
-  rigidBody3DSetPhysicsMaterialOverride body bouncy
+  rigidBody3DSetPhysicsMaterialOverride body (Just bouncy)
   -- A fast ball must not pass through the floor
   rigidBody3DSetUseContinuousCollisionDetection body True
   -- A frozen ball can be moved
@@ -266,19 +298,19 @@ buildBall root start color = do
   addChild root body
   pure body
 
-buildHand :: Object -> String -> String -> GodotM Hand
+buildHand :: Obj (ObjectTag (NodeTag a)) -> String -> String -> GodotM Hand
 buildHand origin controllerTracker handTracker = do
   device <- newXRController3D
   xrNode3DSetTracker device controllerTracker
   xrNode3DSetPoseName device "grip"
   addChild origin device
   mesh <- sphere 0.025
-  marker <- newVisual mesh (Color 0.85 0.87 0.95 1)
+  marker <- newVisual (asMesh mesh) (Color 0.85 0.87 0.95 1)
   node3DSetVisible marker False
   addChild device marker
   jointMesh <- sphere 0.007
   joints <- replicateM (fromIntegral jointCount) $ do
-    joint <- newVisual jointMesh (Color 0.95 0.8 0.7 1)
+    joint <- newVisual (asMesh jointMesh) (Color 0.95 0.8 0.7 1)
     node3DSetVisible joint False
     addChild origin joint
     pure joint
@@ -287,20 +319,21 @@ buildHand origin controllerTracker handTracker = do
 -- OpenXR ----------------------------------------------------------------------
 
 -- | Renders to the headset, when OpenXR has been initialized by the engine.
-startXR :: Object -> GodotM (Maybe Object)
+startXR :: Self -> GodotM (Maybe OpenXRInterface)
 startXR root = do
   server <- xrServerSingleton
-  openxr <- xrServerFindInterface server "OpenXR"
-  initialized <- if isNull openxr then pure False else xrInterfaceIsInitialized openxr
+  found <- xrServerFindInterface server "OpenXR"
+  openxr <- maybe (pure Nothing) (castTo openXRInterfaceClass) found
+  initialized <- maybe (pure False) xrInterfaceIsInitialized openxr
   if initialized
     then do
       displayServer <- displayServerSingleton
       -- The runtime paces the frames
       displayServerWindowSetVsyncMode displayServer DisplayServerVSyncModeDisabled 0
       viewport <- nodeGetViewport root
-      viewportSetUseXr viewport True
+      forM_ viewport $ \found' -> viewportSetUseXr found' True
       say "[VR] OpenXR is running."
-      pure (Just openxr)
+      pure openxr
     else do
       say "[VR] OpenXR is not available. Is the runtime running and the headset connected?"
       pure Nothing
@@ -318,28 +351,25 @@ followRefreshRate ref = do
       changePlay ref (\p -> p {pendingRate = Nothing})
       say ("[VR] Physics at " ++ show (round rate :: Int) ++ " Hz.")
 
-isNull :: Object -> Bool
-isNull (Object pointer _) = pointer == nullPtr
-
 -- Hands -----------------------------------------------------------------------
 
 -- | The tracker of the bare hand, when the runtime or the smoke test has one
 -- with tracking data.
-findHandTracker :: String -> GodotM (Maybe Object)
+findHandTracker :: String -> GodotM (Maybe XRHandTracker)
 findHandTracker name = do
   server <- xrServerSingleton
-  tracker <- xrServerGetTracker server name
-  if isNull tracker
-    then pure Nothing
-    else do
-      isHand <- objectIsClass tracker "XRHandTracker"
-      tracked <- if isHand then xrHandTrackerGetHasTrackingData tracker else pure False
+  found <- xrServerGetTracker server name
+  hand <- maybe (pure Nothing) (castTo xrHandTrackerClass) found
+  case hand of
+    Nothing -> pure Nothing
+    Just tracker -> do
+      tracked <- xrHandTrackerGetHasTrackingData tracker
       pure (if tracked then Just tracker else Nothing)
 
-jointPosition :: Object -> XRHandTrackerHandJoint -> GodotM Vector3
+jointPosition :: XRHandTracker -> XRHandTrackerHandJoint -> GodotM Vector3
 jointPosition tracker joint = transform3DOrigin <$> xrHandTrackerGetHandJointTransform tracker joint
 
-readTracked :: Object -> GodotM (Maybe TrackedReading)
+readTracked :: XRHandTracker -> GodotM (Maybe TrackedReading)
 readTracked tracker = do
   known <- mapM (xrHandTrackerGetHandJointFlags tracker) [thumbTipJoint, indexTipJoint]
   if not (all positionKnown known)
@@ -348,7 +378,7 @@ readTracked tracker = do
       from <- trackingSourceOf <$> xrHandTrackerGetHandTrackingSource tracker
       Just <$> (TrackedReading from <$> jointPosition tracker thumbTipJoint <*> jointPosition tracker indexTipJoint)
 
-readController :: Object -> GodotM (Maybe ControllerReading)
+readController :: XRController3D -> GodotM (Maybe ControllerReading)
 readController device = do
   tracked <- xrNode3DGetHasTrackingData device
   if tracked
@@ -372,20 +402,21 @@ updateHand ref delta own hand = do
   forM_ (take 1 (drop own all')) $ \before -> do
     let (after, effects) = step delta positions reading before
     changePlay ref (\p -> p {grabs = [if number == own then after else g | (number, g) <- zip [0 ..] (grabs p)]})
-    mapM_ (perform (balls run)) effects
+    mapM_ (perform (self run) (balls run)) effects
 
 -- | Does to a ball what a hand does.
-perform :: [Object] -> Effect -> GodotM ()
-perform made effect = case effect of
+perform :: Self -> [RigidBody3D] -> Effect -> GodotM ()
+perform node made effect = case effect of
   Take number -> withBall number $ \ball -> rigidBody3DSetFreezeEnabled ball True
   Carry number to -> withBall number $ \ball -> node3DSetGlobalPosition ball to
   Release number speed -> withBall number $ \ball -> do
     rigidBody3DSetFreezeEnabled ball False
     rigidBody3DSetLinearVelocity ball speed
+    emit node ballReleased (fromIntegral number) speed
   where
     withBall number action = mapM_ action (take 1 (drop number made))
 
-showHand :: Hand -> Maybe Object -> Maybe Source -> GodotM ()
+showHand :: Hand -> Maybe XRHandTracker -> Maybe Source -> GodotM ()
 showHand hand tracker used = do
   node3DSetVisible (controllerMarker hand) (used == Just Controller)
   let bare = if used == Just BareHand then tracker else Nothing
@@ -402,11 +433,11 @@ startSmoke = do
   device <- newXRControllerTracker
   xrTrackerSetTrackerType device XRServerTrackerTypeController
   xrTrackerSetTrackerName device "left_hand"
-  xrServerAddTracker server device
+  xrServerAddTracker server (Just device)
   bare <- newXRHandTracker
   xrTrackerSetTrackerType bare XRServerTrackerTypeHand
   xrTrackerSetTrackerName bare "/user/hand_tracker/right"
-  xrServerAddTracker server bare
+  xrServerAddTracker server (Just bare)
   say "[SMOKE] Started."
   pure (Fakes device bare)
 
@@ -458,14 +489,15 @@ observe ref trackers = do
       | otherwise = (\to -> distance to start < 0.001) <$> node3DGetGlobalPosition ball
 
 -- | Prints the verdict and quits with its exit code.
-finish :: Object -> Fakes -> [(String, Bool)] -> GodotM ()
+finish :: Self -> Fakes -> [(String, Bool)] -> GodotM ()
 finish node trackers checks = do
   forM_ checks $ \(check, ok) -> say ("[SMOKE] " ++ (if ok then "ok: " else "FAILED: ") ++ check)
   say (if all snd checks then "[SMOKE] PASS" else "[SMOKE] FAIL")
   server <- xrServerSingleton
-  mapM_ (xrServerRemoveTracker server) [fakeController trackers, fakeHand trackers]
+  xrServerRemoveTracker server (Just (fakeController trackers))
+  xrServerRemoveTracker server (Just (fakeHand trackers))
   tree <- nodeGetTree node
-  sceneTreeQuit tree (if all snd checks then 0 else 1)
+  forM_ tree $ \found -> sceneTreeQuit found (if all snd checks then 0 else 1)
 
 say :: String -> GodotM ()
 say text = gdPrint (VariantString text) []

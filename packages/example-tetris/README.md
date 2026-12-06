@@ -5,6 +5,9 @@ node, which is the main scene of the project. There is no GDScript: the node
 reads the input, runs the game and draws the field with `_draw`, and the texts
 are `Label` children that it creates itself.
 
+For scripts, the node has the signal `game_over(score)`, which it emits once for
+every game that ends, and the method `get_score()`.
+
 ## Playing
 
 Pieces fall in a field of 10x20 cells. Fill a row to clear it. The game is over
