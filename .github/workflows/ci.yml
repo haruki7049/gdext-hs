@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  nix:
+  nix-ci:
     name: Nix (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
 
