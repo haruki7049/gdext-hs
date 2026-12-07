@@ -103,7 +103,7 @@ on `xdg-shell.xml`, which it finds in the data directory of `wayland-protocols`
 through `pkg-config`. The header goes to the autogen directory of the build, and
 is not kept in the repository. The hooks need `wayland-scanner` in `PATH` and
 `wayland-protocols` for `pkg-config`, which the development shell provides, and
-Cabal 3.18 (as for `gdext`).
+Cabal 3.14 or later (as for `gdext`).
 
 ## Tests
 

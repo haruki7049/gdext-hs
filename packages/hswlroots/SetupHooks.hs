@@ -16,7 +16,9 @@ import Control.Monad (filterM, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (isSuffixOf)
 import Data.List.NonEmpty (NonEmpty (..))
+import Distribution.Simple.LocalBuildInfo (interpretSymbolicPathLBI)
 import Distribution.Simple.SetupHooks
+import Distribution.Utils.Path (getSymbolicPath, makeRelativePathEx)
 import System.Directory
   ( createDirectoryIfMissing,
     doesDirectoryExist,
