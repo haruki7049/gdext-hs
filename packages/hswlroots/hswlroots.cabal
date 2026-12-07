@@ -13,8 +13,8 @@ extra-source-files:
 custom-setup
   setup-depends:
     , base
-    , Cabal        >=3.18 && <3.19
-    , Cabal-hooks  >=3.18 && <3.19
+    , Cabal
+    , Cabal-hooks
     , directory
     , filepath
     , process
