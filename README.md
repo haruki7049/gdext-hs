@@ -10,13 +10,13 @@ Haskell bindings to GDExtension, to write extensions for Godot 4.5 in Haskell.
 
 Every combination of the GHC and Godot versions below was built and tested
 (`cabal test gdext-tests`, which builds `gdext` and `gdext-codegen`) on x86_64
-Linux. The examples were not tested. The development shell uses GHC 9.12 and
-Godot 4.5.
+Linux. The GHC versions are the ones which the `nixpkgs` of the flake provides
+(GHC 9.2 and older are not available there, so they were not tested). The
+examples were not tested. The development shell uses GHC 9.12 and Godot 4.5.
 
 | GHC \\ Godot | 4.3 | 4.4.1 | 4.5.1 | 4.6.3 | 4.7.2 |
 | --- | --- | --- | --- | --- | --- |
-| 9.2.8 | ❌ A | ❌ A | ❌ A | ❌ A | ❌ A |
-| 9.4.8 | ❌ A | ❌ A | ❌ A | ❌ A | ❌ A |
+| 9.4.8 | ❌ B | ❌ B | ❌ A | ❌ A | ❌ A |
 | 9.6.7 | ❌ B | ❌ B | ✅ | ✅ | ✅ |
 | 9.8.4 | ❌ B | ❌ B | ✅ | ✅ | ✅ |
 | 9.10.3 | ❌ B | ❌ B | ✅ | ✅ | ✅ |
@@ -25,8 +25,8 @@ Godot 4.5.
 
 Reasons of the failures:
 
-- **A**: `gdext` requires `base >=4.18`, but GHC 9.2 and 9.4 ship `base` 4.16
-  and 4.17, so the dependencies cannot be resolved.
+- **A**: `Godot.Task` imports `PromptTag#` and the other primitive operations
+  of delimited continuations from `GHC.Exts`, which GHC 9.4 does not export.
 - **B**: The API dump of Godot 4.3 and 4.4.1 has no `precision` key in its
   header, which the code generator requires (Godot 4.5 added it).
 
