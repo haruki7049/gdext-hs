@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   nix-ci:
-    name: Nix (${{ matrix.os }})
+    name: Nix CI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
 
     permissions:
