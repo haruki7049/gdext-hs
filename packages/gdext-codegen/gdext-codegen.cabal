@@ -23,8 +23,8 @@ library
     , aeson
     , base
     , bytestring
-    , Cabal
-    , Cabal-hooks
+    , Cabal              >=3.18 && <3.19
+    , Cabal-hooks        >=3.18 && <3.19
     , containers
     , cryptohash-sha256
     , directory
