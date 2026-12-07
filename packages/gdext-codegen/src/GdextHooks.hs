@@ -23,7 +23,9 @@ import Control.Monad.IO.Class (liftIO)
 import Data.List (isSuffixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Distribution.ModuleName as ModuleName
+import Distribution.Simple.LocalBuildInfo (interpretSymbolicPathLBI)
 import Distribution.Simple.SetupHooks
+import Distribution.Utils.Path (getSymbolicPath, makeRelativePathEx)
 import qualified ObjectCache
 import System.Directory
   ( copyFile,
