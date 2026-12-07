@@ -49,6 +49,10 @@ Reasons of the failures:
 Enter the development shell with `nix develop` (or direnv) at the root of the
 repository. It provides Godot 4.5 and the other tools of the project.
 
+Without the development shell, use Cabal 3.14 or later (below 3.19): `gdext`
+and `hswlroots` use `build-type: Hooks`, whose setup depends on `Cabal` and
+`Cabal-hooks` in that range.
+
 ```sh
 # Build everything
 cabal build all
