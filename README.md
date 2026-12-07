@@ -17,8 +17,8 @@ Godot 4.5.
 | --- | --- | --- | --- | --- | --- |
 | 9.2.8 | ❌ A | ❌ A | ❌ A | ❌ A | ❌ A |
 | 9.4.8 | ❌ A | ❌ A | ❌ A | ❌ A | ❌ A |
-| 9.6.7 | ❌ B | ❌ B | ❌ C | ❌ C | ❌ C |
-| 9.8.4 | ❌ B | ❌ B | ❌ C | ❌ C | ❌ C |
+| 9.6.7 | ❌ B | ❌ B | ✅ | ✅ | ✅ |
+| 9.8.4 | ❌ B | ❌ B | ✅ | ✅ | ✅ |
 | 9.10.3 | ❌ B | ❌ B | ✅ | ✅ | ✅ |
 | 9.12.4 | ❌ B | ❌ B | ✅ | ✅ | ✅ |
 | 9.14.1 | ❌ B | ❌ B | ✅ | ✅ | ✅ |
@@ -29,8 +29,6 @@ Reasons of the failures:
   and 4.17, so the dependencies cannot be resolved.
 - **B**: The API dump of Godot 4.3 and 4.4.1 has no `precision` key in its
   header, which the code generator requires (Godot 4.5 added it).
-- **C**: `Godot.Signal.Internal` uses `foldl'` without importing it, which
-  Prelude exports only from GHC 9.10 (`base` 4.20).
 
 ## Packages
 
