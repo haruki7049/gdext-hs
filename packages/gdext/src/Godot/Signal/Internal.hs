@@ -90,7 +90,7 @@ connectFunction options ownerId name emitter function released = withContext $ \
   made <- makeCallbacks ctx
   insertEntry live key (Entry ("signal " ++ name) invoke (runGodot ctx (disconnect connection)) released (pure True))
   result <- withCallable ctx made key ownerId $ \callable ->
-    runGodot ctx (objectConnect (asObject emitter) name callable (foldl' (\flags option -> flags .|. flag option) 0 options))
+    runGodot ctx (objectConnect (asObject emitter) name callable (foldl (\flags option -> flags .|. flag option) 0 options))
   case result of
     ErrorOk -> pure connection
     other -> do

@@ -1,6 +1,5 @@
 module Tetris.ControlSpec (spec) where
 
-import Data.List (foldl')
 import Godot.Enums.J (JoyAxis (..), JoyButton (..))
 import Godot.Enums.K (Key (..))
 import Test.Hspec
@@ -13,7 +12,7 @@ import Tetris.Piece (Piece (..))
 data Step = Event Raw | Time Double
 
 play :: [Step] -> [Effect]
-play = snd . foldl' go (newControl, [])
+play = snd . foldl go (newControl, [])
   where
     go (c, acc) (Event raw) = let (c', e) = handle raw c in (c', acc ++ e)
     go (c, acc) (Time dt) = let (c', e) = advance dt c in (c', acc ++ e)

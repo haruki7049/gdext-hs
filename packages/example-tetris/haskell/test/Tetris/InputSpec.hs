@@ -8,7 +8,7 @@ import Tetris.Input
 
 -- | Sends the events one after another, and collects what the actions did.
 run :: [Raw] -> [(Action, Bool)]
-run = snd . foldl' step (newTracker, [])
+run = snd . foldl step (newTracker, [])
   where
     step (t, acc) raw = let (events, t') = translate raw t in (t', acc ++ events)
 
