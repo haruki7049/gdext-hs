@@ -1,6 +1,6 @@
 # gdext
 
-Bindings to GDExtension for Haskell. With them a Godot 4.5 project loads a
+Bindings to GDExtension for Haskell. With them a project of Godot 4.5 or later loads a
 Haskell library as an extension, which registers classes that implement virtual
 methods, and has methods, properties and signals of their own, and which calls
 into the engine.
