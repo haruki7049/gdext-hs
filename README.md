@@ -1,10 +1,6 @@
 # gdext-hs
 
-Haskell bindings to GDExtension, to write extensions for Godot 4.5 in Haskell.
-
-## GDExtension version
-
-4.5
+Haskell bindings to GDExtension.
 
 ## Supported versions
 
