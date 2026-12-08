@@ -1,6 +1,6 @@
 # gdext
 
-Bindings to GDExtension for Haskell. With them a Godot 4.5 project loads a
+Bindings to GDExtension for Haskell. With them a project of Godot 4.5 or later loads a
 Haskell library as an extension, which registers classes that implement virtual
 methods, and has methods, properties and signals of their own, and which calls
 into the engine.
@@ -35,6 +35,7 @@ unless the `GODOT` environment variable names another executable.
 | `Godot.Utility` | Utility functions |
 | `Godot.Enums.A` to `Z` | Enumerations and flags |
 | `Godot.Virtuals.A` to `Z` | Virtual methods which a class can implement |
+| `Godot.Types`, `Godot.Variant` | Types of values such as `Vector2` and `Color`, and the `Variant` type |
 | `Godot.ClassTags`, `Godot.ClassTypes` | Classes as parents, and the types of their objects |
 | `Godot.Kinds.A` to `Z`, `Godot.Signals.A` to `Z` | Which class an object is of, and the signals of the classes |
 | `Godot.Api` | All of the above |
@@ -113,4 +114,5 @@ godot --headless --path godot --import
 ## Notes
 
 - The memory layouts assume a 64-bit Godot with single-precision vectors.
-- Godot 4.5 is the one which the bindings are built and tested against.
+- The versions of Godot and GHC which the bindings are tested with are listed in
+  the [README of the repository](../../README.md#supported-versions).
