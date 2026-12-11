@@ -47,7 +47,11 @@ repository. It provides Godot 4.5 and the other tools of the project.
 
 Without the development shell, use Cabal 3.14 or later (below 3.19): `gdext`
 and `hswlroots` use `build-type: Hooks`, whose setup depends on `Cabal` and
-`Cabal-hooks` in that range.
+`Cabal-hooks` in that range. The test suites of `gdext-tests`, `example-tetris`
+and `example-vr-sandbox` find their specs with `hspec-discover`, which GHC runs
+as a program, so put the `hspec-discover` executable in `PATH` (for example with
+`cabal install --ignore-project hspec-discover`). The development shell already
+provides it.
 
 ```sh
 # Build everything
