@@ -40,6 +40,7 @@ Reasons of the failures:
 | [`packages/example-vr-sandbox`](packages/example-vr-sandbox/README.md) | A sandbox for VR with OpenXR |
 | [`packages/example-gdcompositor`](packages/example-gdcompositor/README.md) | A Wayland compositor inside a Godot node (Linux only) |
 | `packages/smoketest-signal-arguments` | A smoke test, run by `nix flake check`: Haskell functions connected to the signals of an extension class get arguments which the engine converts |
+| `packages/smoketest-unicode-names` | A smoke test, run by `nix flake check`: an extension class whose method, property, signal and argument are named in Japanese |
 | `packages/smoketest-inheritance` | A smoke test, run by `nix flake check`: extension classes which are derived from other extension classes |
 
 ## Getting started

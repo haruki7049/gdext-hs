@@ -135,6 +135,7 @@
                 printf '  ./packages/%s\n' \
                   gdext gdext-codegen gdext-tests example-echo-hello/haskell example-tetris/haskell \
                   smoketest-signal-arguments/haskell \
+                  smoketest-unicode-names/haskell \
                   smoketest-inheritance/haskell \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "hswlroots hswlroots-tests example-gdcompositor/haskell example-vr-sandbox/haskell"} \
                   >>cabal.project
@@ -145,6 +146,7 @@
                   packages/gdext/src packages/gdext-codegen/src packages/gdext-tests/test \
                   packages/example-echo-hello/haskell/src packages/example-tetris/haskell/src \
                   packages/example-tetris/haskell/test packages/smoketest-signal-arguments/haskell/src \
+                  packages/smoketest-unicode-names/haskell/src \
                   packages/smoketest-inheritance/haskell/src \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots-tests/test packages/example-gdcompositor/haskell/src packages/example-gdcompositor/haskell/test packages/example-vr-sandbox/haskell/src packages/example-vr-sandbox/haskell/test"} \
                   -name '*.hs')
@@ -196,6 +198,13 @@
                 package = self'.packages.smoketest-signal-arguments;
                 library = "libsmoketest-signal-arguments-plugin.so";
                 gdextension = "signal-arguments.gdextension";
+              };
+              smoke-unicode-names = smokeCheck {
+                name = "unicode-names";
+                directory = "smoketest-unicode-names";
+                package = self'.packages.smoketest-unicode-names;
+                library = "libsmoketest-unicode-names-plugin.so";
+                gdextension = "unicode-names.gdextension";
               };
               smoke-inheritance = smokeCheck {
                 name = "inheritance";
