@@ -45,10 +45,10 @@ library
   default-language: Haskell2010
 
 test-suite tests
-  import:           warnings, linux-only
-  type:             exitcode-stdio-1.0
-  hs-source-dirs:   test
-  main-is:          Spec.hs
+  import:             warnings, linux-only
+  type:               exitcode-stdio-1.0
+  hs-source-dirs:     test
+  main-is:            Spec.hs
   other-modules:
     VrSandbox.GrabSpec
     VrSandbox.HandSpec
@@ -58,7 +58,7 @@ test-suite tests
     , base
     , gdext
     , hspec
-    , hspec-discover
     , vr-sandbox
 
-  default-language: Haskell2010
+  build-tool-depends: hspec-discover:hspec-discover
+  default-language:   Haskell2010

@@ -18,9 +18,9 @@ library
   default-language: Haskell2010
 
 test-suite tests
-  import:           warnings
-  type:             exitcode-stdio-1.0
-  main-is:          Spec.hs
+  import:             warnings
+  type:               exitcode-stdio-1.0
+  main-is:            Spec.hs
   other-modules:
     CastSpec
     CodegenSpec
@@ -33,8 +33,8 @@ test-suite tests
     ObjectClassSpec
     TaskSpec
 
-  hs-source-dirs:   test
-  ghc-options:      -threaded -j
+  hs-source-dirs:     test
+  ghc-options:        -threaded -j
   build-depends:
     , aeson
     , base
@@ -45,7 +45,7 @@ test-suite tests
     , gdext
     , gdext-codegen
     , hspec
-    , hspec-discover
     , silently
 
-  default-language: Haskell2010
+  build-tool-depends: hspec-discover:hspec-discover
+  default-language:   Haskell2010
