@@ -73,25 +73,30 @@
             "vr-sandbox"
           ];
 
-          # Plays an example of the game in a window-less Godot with the library which
-          # Nix has built, and checks that its smoke test passes. The project of the
-          # example is copied, as Godot writes into it.
+          # Plays an example of the game, or a smoke test of `packages/smoketest-*`,
+          # in a window-less Godot with the library which Nix has built, and checks
+          # that its smoke test passes. The project is copied, as Godot writes into
+          # it. A smoke test of `packages/smoketest-*` needs no variable.
           smokeCheck =
             {
               name,
               package,
               library,
               gdextension,
-              variable,
+              variable ? "",
               flags ? "",
+              directory ? "example-${name}",
             }:
+            let
+              setVariable = lib.optionalString (variable != "") "${variable}=1";
+            in
             pkgs.runCommand "smoke-${name}"
               {
                 nativeBuildInputs = [ pkgs.godotPackages_4_5.godot ];
               }
               ''
                 export HOME=$TMPDIR
-                cp -R ${inputs.self}/packages/example-${name}/godot project
+                cp -R ${inputs.self}/packages/${directory}/godot project
                 chmod -R u+w project
                 mkdir -p project/bin/linux project/.godot
                 cp "$(find ${package}/lib -name '${library}')" project/bin/linux/
@@ -99,7 +104,7 @@
                 # project whose extension registers a class (godotengine/godot#111645).
                 echo 'res://${gdextension}' >project/.godot/extension_list.cfg
                 godot --headless --path project --import
-                ${variable}=1 godot --headless ${flags} --path project --quit-after 100000 2>&1 | tee log
+                ${setVariable} godot --headless ${flags} --path project --quit-after 100000 2>&1 | tee log
                 grep -qF '[SMOKE] PASS' log
                 touch $out
               '';
@@ -129,6 +134,7 @@
                 printf 'packages:\n' >cabal.project
                 printf '  ./packages/%s\n' \
                   gdext gdext-codegen gdext-tests example-echo-hello/haskell example-tetris/haskell \
+                  smoketest-inheritance/haskell \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "hswlroots hswlroots-tests example-gdcompositor/haskell example-vr-sandbox/haskell"} \
                   >>cabal.project
                 # The test suites of the examples are in the packages of the examples.
@@ -137,7 +143,7 @@
                 files=$(find \
                   packages/gdext/src packages/gdext-codegen/src packages/gdext-tests/test \
                   packages/example-echo-hello/haskell/src packages/example-tetris/haskell/src \
-                  packages/example-tetris/haskell/test \
+                  packages/example-tetris/haskell/test packages/smoketest-inheritance/haskell/src \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots-tests/test packages/example-gdcompositor/haskell/src packages/example-gdcompositor/haskell/test packages/example-vr-sandbox/haskell/src packages/example-vr-sandbox/haskell/test"} \
                   -name '*.hs')
 
@@ -181,6 +187,13 @@
                 gdextension = "vr-sandbox.gdextension";
                 variable = "VR_SANDBOX_SMOKE";
                 flags = "--xr-mode off";
+              };
+              smoke-inheritance = smokeCheck {
+                name = "inheritance";
+                directory = "smoketest-inheritance";
+                package = self'.packages.smoketest-inheritance;
+                library = "libsmoketest-inheritance-plugin.so";
+                gdextension = "inheritance.gdextension";
               };
             };
 
