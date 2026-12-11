@@ -11,3 +11,4 @@ packages:
   ./packages/smoketest-signal-arguments/haskell
   ./packages/smoketest-unicode-names/haskell
   ./packages/smoketest-inheritance/haskell
+  ./packages/smoketest-script-callables/haskell

@@ -38,6 +38,15 @@ spec = do
       readIORef destructions `shouldReturn` 100
       handleStats store `shouldReturn` HandleStats 100 100
 
+  it "queues every unused value by the time collectUnused returns" $
+    runInBoundThread $ do
+      store <- newHandleStore
+      destructions <- newIORef 0
+      discard store destructions 100
+      collectUnused
+      releasePending store
+      readIORef destructions `shouldReturn` 100
+
   it "keeps a value which is in use" $
     runInBoundThread $ do
       store <- newHandleStore

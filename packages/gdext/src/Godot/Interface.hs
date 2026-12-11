@@ -11,6 +11,8 @@ module Godot.Interface
     -- * Initialization
     LevelCallback,
     fillInitialization,
+    MainLoopCallback,
+    registerShutdown,
 
     -- * Function pointers returned by the interface
     PtrConstructor,
@@ -49,6 +51,17 @@ type LevelCallback = Ptr () -> CInt -> IO ()
 -- initialization level and the two callbacks.
 foreign import ccall unsafe "hs_gd_fill_initialization"
   fillInitialization :: Ptr () -> CInt -> FunPtr LevelCallback -> FunPtr LevelCallback -> IO ()
+
+-- | @GDExtensionMainLoopShutdownCallback@
+type MainLoopCallback = IO ()
+
+foreign import ccall unsafe "hs_gd_register_main_loop_callbacks"
+  cRegisterMainLoopCallbacks :: FunPtr () -> Ptr () -> FunPtr MainLoopCallback -> IO ()
+
+-- | Has the engine call the action when it starts to shut down, while it is still
+-- fully running. It takes @p_library@ of the entry point.
+registerShutdown :: Interface -> Ptr () -> FunPtr MainLoopCallback -> IO ()
+registerShutdown api = cRegisterMainLoopCallbacks (registerMainLoopCallbacks api)
 
 foreign import ccall unsafe "hs_gd_version_string"
   cVersionString :: FunPtr () -> IO CString
@@ -122,6 +135,8 @@ data Interface = Interface
     getGodotVersion2 :: FunPtr (),
     -- | Takes a C struct, so it is only passed on to a C helper.
     classdbRegisterExtensionClassMethod :: FunPtr (),
+    -- | Takes a C struct, so it is only passed on to a C helper.
+    registerMainLoopCallbacks :: FunPtr (),
     classdbRegisterExtensionClassProperty :: Ptr () -> Ptr () -> Ptr () -> Ptr () -> Ptr () -> IO (),
     classdbRegisterExtensionClassSignal :: Ptr () -> Ptr () -> Ptr () -> Ptr () -> Int64 -> IO (),
     variantCanConvertStrict :: CInt -> CInt -> IO Word8,
@@ -322,6 +337,7 @@ loadInterface getProcAddress =
     <*> lookupFunction "callable_custom_create2"
     <*> lookupFunction "get_godot_version2"
     <*> lookupFunction "classdb_register_extension_class_method"
+    <*> lookupFunction "register_main_loop_callbacks"
     <*> load mkRegisterProperty "classdb_register_extension_class_property"
     <*> load mkRegisterSignal "classdb_register_extension_class_signal"
     <*> load mkCanConvert "variant_can_convert_strict"
