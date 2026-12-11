@@ -1,6 +1,6 @@
 -- | Answers the calls of the engine which pass Variants, such as those of the
 -- methods of extension classes and of custom callables.
-module Godot.Call (answerCall) where
+module Godot.Call (answerCall, converted) where
 
 import Control.Exception (bracket)
 import Control.Monad (forM, forM_)

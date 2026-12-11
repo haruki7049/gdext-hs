@@ -104,7 +104,7 @@ startTask owner body = withContext $ \ctx -> do
 --
 -- > (score, level) <- await player died (\done score level -> done (score, level))
 await :: Obj p -> ObjectSignal p f -> ((r -> GodotM ()) -> f) -> GodotM r
-await emitter (ObjectSignal name _ call _) passing = withContext $ \ctx ->
+await emitter (ObjectSignal name arguments call _) passing = withContext $ \ctx ->
   suspend $ \resume -> pure . Waiting $ \ownerId cancelled continue -> do
     let goOn outcome = continue (resume outcome)
         cancel = writeIORef cancelled True >> goOn (throwIO TaskCancelled)
@@ -134,7 +134,7 @@ await emitter (ObjectSignal name _ call _) passing = withContext $ \ctx ->
             released = do
               up <- readIORef connected
               when up (once cancel)
-        attempt <- try (runGodot ctx (connectFunction [OneShot] ownerId name emitter emitted released))
+        attempt <- try (runGodot ctx (connectFunction [OneShot] ownerId name arguments emitter emitted released))
         case attempt of
           Left (problem :: SomeException) -> once (goOn (throwIO problem))
           Right _ -> do

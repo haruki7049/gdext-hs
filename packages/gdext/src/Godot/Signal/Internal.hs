@@ -13,11 +13,14 @@ module Godot.Signal.Internal
 where
 
 import Control.Exception (Exception (..), throwIO)
+import Control.Monad (zipWithM)
 import Data.Bits ((.|.))
 import Data.Int (Int64)
 import Data.Word (Word64)
+import Foreign.C.Types (CInt)
 import Foreign.Marshal.Array (peekArray)
-import Foreign.Ptr (nullFunPtr)
+import Foreign.Ptr (Ptr, nullFunPtr)
+import Godot.Call (converted)
 import Godot.ClassTypes (asObject)
 import Godot.Classes.O (objectConnect, objectDisconnect, objectIsConnected)
 import Godot.Connections
@@ -27,7 +30,7 @@ import qualified Godot.Enumeration as E
 import Godot.Enums.E (Error (ErrorOk))
 import Godot.Enums.O (ObjectConnectFlags (..))
 import Godot.Interface
-import Godot.ValueType.Internal (Info)
+import Godot.ValueType.Internal (Info (..))
 import Godot.Variant (Variant, peekVariant)
 
 -- | A signal of the class @p@ and of those derived from it. @f@ is the type of
@@ -71,21 +74,31 @@ data ConnectOption
 -- | Connects a function which gets the arguments of the signal, for the owner
 -- with the instance id. The last action runs once the engine has given up the
 -- connection, which it also does after a failure to connect.
+--
+-- The arguments are converted to the types of the description of the signal,
+-- if it has one with as many arguments, as the engine converts the arguments of
+-- methods: for example, an @int@ for a @float@ argument. The ones which cannot
+-- be converted are passed on as they are, for the function to refuse them.
 connectFunction ::
   [ConnectOption] ->
   Word64 ->
   String ->
+  [(String, Info)] ->
   Obj p ->
   ([Variant] -> GodotM ()) ->
   IO () ->
   GodotM Connection
-connectFunction options ownerId name emitter function released = withContext $ \ctx -> do
+connectFunction options ownerId name wanted emitter function released = withContext $ \ctx -> do
   let live = connections ctx
   emitterId <- instanceId ctx emitter
   key <- reserveKey live
   let connection = Connection key name emitterId ownerId
       invoke arguments count _result _callError = do
-        given <- peekArray count arguments >>= mapM (peekVariant ctx)
+        pointers <- peekArray count arguments
+        given <-
+          if length wanted == count
+            then zipWithM (convertedOrAsIs ctx) (map (infoType . snd) wanted) pointers
+            else mapM (peekVariant ctx) pointers
         runGodot ctx (function given)
   made <- makeCallbacks ctx
   insertEntry live key (Entry ("signal " ++ name) invoke (runGodot ctx (disconnect connection)) released (pure True))
@@ -97,6 +110,10 @@ connectFunction options ownerId name emitter function released = withContext $ \
       removeEntry live key
       runGodot ctx (failure ("Could not connect to " ++ name ++ ": " ++ show (E.toRaw other)))
   where
+    convertedOrAsIs :: Context -> CInt -> Ptr () -> IO Variant
+    convertedOrAsIs ctx wantedType pointer =
+      converted ctx wantedType pointer >>= maybe (peekVariant ctx pointer) pure
+
     flag :: ConnectOption -> Int64
     flag OneShot = E.toRaw ObjectConnectFlagsOneShot
     flag Deferred = E.toRaw ObjectConnectFlagsDeferred
