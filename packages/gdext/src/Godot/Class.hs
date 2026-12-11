@@ -35,6 +35,18 @@
 --
 -- A class without a type of its own has the one of its parent, with
 -- @extensionClass \"Spinner\" node2DClass id@.
+--
+-- A class can be derived from another class of the extension, as a script
+-- extends another script, once the other class has been registered:
+--
+-- > fastSpinnerClass :: ExtensionClass SpinnerClasses
+-- > fastSpinnerClass = extensionClass "FastSpinner" (classOf spinnerClass) id
+--
+-- Its objects have the state of the other class too, which 'classState' finds.
+-- The engine runs one implementation of a virtual method, the one of the class
+-- of the object or of the nearest class which it is derived from, and
+-- 'virtualWithSuper' runs the one of the class it is derived from, as @super@
+-- does.
 module Godot.Class
   ( ClassSpec (..),
     Lifecycle (..),
@@ -46,6 +58,8 @@ module Godot.Class
     Virtual,
     virtual,
     beforeReady,
+    virtualWithSuper,
+    beforeReadyWithSuper,
     unsafeVirtual,
     unsafeBeforeReady,
     EngineClass,
@@ -58,12 +72,15 @@ module Godot.Class
     Property,
     SignalDeclaration,
     registerClass,
+    classState,
     guarded,
   )
 where
 
 import Control.Monad (forM, forM_, unless)
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.List (nub)
+import Data.Typeable (Typeable)
 import Data.Word (Word32, Word8)
 import Foreign.Ptr (FunPtr, Ptr, castPtr, freeHaskellFunPtr, nullFunPtr, nullPtr)
 import Foreign.StablePtr
@@ -74,11 +91,13 @@ import Foreign.StablePtr
     newStablePtr,
   )
 import Foreign.Storable (peek)
+import Godot.ClassRegistry
 import Godot.Core
 import Godot.Guard
 import Godot.Interface
 import Godot.Lifecycle
 import Godot.Member
+import Godot.Object.Internal (Obj (..))
 import Godot.Registration
 import Godot.ValueType.Internal
 import Godot.VirtualMethod
@@ -145,40 +164,66 @@ propertyParts (Property name t get set) =
     setterName = "set_" ++ name
 
 -- | Registers the class and returns the action that unregisters it.
-registerClass :: ClassSpec s -> GodotM (GodotM ())
+--
+-- The parent can be a class of the extension which has been registered before
+-- (with 'classOf'). An object of the class then has the state of the parent too,
+-- which 'classState' finds, and its properties and methods. As in a script which
+-- extends another one, the engine runs only one implementation of a virtual
+-- method: the one of the class, or of the nearest class it is derived from
+-- which has one (see 'virtualWithSuper'). The states are made starting with the
+-- one of the class which is derived from the engine class, and every state which
+-- is made in @_ready@ is made before an implementation of @_ready@ runs.
+registerClass :: (Typeable s) => ClassSpec s -> GodotM (GodotM ())
 registerClass (ClassSpec this life implementations ownMethods ownSignals) = withContext $ \ctx -> do
   let api = interface ctx
+      registry = classes ctx
       registered = extensionClassName this
       parentName = extensionClassParent this
   name <- stringName ctx registered
   parent <- stringName ctx parentName
+  inherited <- lookupClass registry parentName
+  let -- The engine class which the objects are made of
+      engineClass = maybe parentName entryBase inherited
+      offered = nub (maybe [] entryVirtuals inherited ++ methodNames life implementations)
+      partsOf pointer = do
+        earlier <- maybe (pure (noParts pointer)) (`entryParts` pointer) inherited
+        object <- requireObject ("new " ++ registered) (borrowedObject pointer)
+        runGodot ctx (addPart registered life implementations (unsafeRetypeObject object) earlier)
+  base <- stringName ctx engineClass
 
-  -- The virtual methods which the engine asks for
-  overrides <- forM (methodNames life implementations) $ \overridden -> do
+  -- The virtual methods which the engine asks for. It only asks the class of
+  -- an object, so the class offers the ones of the classes it is derived from.
+  overrides <- forM offered $ \overridden -> do
     methodName <- stringName ctx overridden
     callback <- wrapCallVirtual $ \instancePtr arguments result ->
       guarded overridden () $ do
         releasePendingValues ctx
-        made <- deRefStablePtr (castPtrToStablePtr instancePtr)
-        runGodot ctx (dispatch life implementations overridden made arguments result)
+        parts <- deRefStablePtr (castPtrToStablePtr instancePtr)
+        runParts parts overridden arguments result
     pure (methodName, callback)
 
+  -- The engine only creates the instance of the class of an object, so it has
+  -- the parts of the classes which the class is derived from.
   create <- wrapCreateInstance $ \_classData notifyPostInitialize ->
     guarded "create_instance" nullPtr $ do
-      pointer <- classdbConstructObject2 api parent
+      pointer <- classdbConstructObject2 api base
       releasePendingValues ctx
-      object <- requireObject ("new " ++ parentName) (borrowedObject pointer)
-      made <- runGodot ctx (createInstance life (unsafeRetypeObject object))
-      stable <- newStablePtr made
+      object <- requireObject ("new " ++ engineClass) (borrowedObject pointer)
+      parts <- partsOf pointer
+      stable <- newStablePtr parts
       objectSetInstance api pointer name (castStablePtrToPtr stable)
+      insertObject registry pointer parts
       unless (notifyPostInitialize == 0) $
         runGodot ctx $
           callMethod "Object" "notification" 4023243586 object [argInt 0, argBool False]
       pure pointer
 
   destroyInstance <- wrapFreeInstance $ \_classData instancePtr ->
-    guarded "free_instance" () $
-      freeStablePtr (castPtrToStablePtr instancePtr)
+    guarded "free_instance" () $ do
+      let stable = castPtrToStablePtr instancePtr
+      parts <- deRefStablePtr stable
+      deleteObject registry (partsObject parts)
+      freeStablePtr stable
 
   getVirtual <- wrapGetVirtual $ \_classData requested _hash ->
     guarded "get_virtual" nullFunPtr $ do
@@ -199,9 +244,10 @@ registerClass (ClassSpec this life implementations ownMethods ownSignals) = with
     create
     destroyInstance
     getVirtual
+  insertClass registry registered (ClassEntry engineClass offered partsOf)
 
   releases <- newIORef []
-  let stateOf instancePtr = deRefStablePtr (castPtrToStablePtr instancePtr) >>= instanceState
+  let stateOf instancePtr = deRefStablePtr (castPtrToStablePtr instancePtr) >>= partInstanceState registered
       add ownMethod = do
         release <- registerMethod ctx name registered stateOf ownMethod
         modifyIORef' releases (release :)
@@ -213,9 +259,19 @@ registerClass (ClassSpec this life implementations ownMethods ownSignals) = with
     declare ctx name
 
   pure $ liftIO $ do
+    deleteClass registry registered
     classdbUnregisterExtensionClass api (library ctx) name
     freeHaskellFunPtr create
     freeHaskellFunPtr destroyInstance
     freeHaskellFunPtr getVirtual
     forM_ overrides (freeHaskellFunPtr . snd)
     readIORef releases >>= sequence_
+
+-- | The state of the class which an object has, if the object is of the class
+-- or of a class derived from it, and the state has been made. A class which is
+-- derived from another class of the extension gets the state of the other
+-- class this way, as a script gets the variables of the script it extends.
+classState :: (Typeable s) => ClassSpec s -> Obj p -> GodotM (Maybe (Ref s))
+classState (ClassSpec this _ _ _ _) (Obj pointer _) = withContext $ \ctx ->
+  lookupObject (classes ctx) pointer
+    >>= maybe (pure Nothing) (partInstanceState (extensionClassName this))

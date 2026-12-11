@@ -30,6 +30,7 @@ library
   hs-source-dirs:   src
   other-modules:
     Godot.Call
+    Godot.ClassRegistry
     Godot.Connections
     Godot.Custom
     Godot.Guard

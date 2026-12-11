@@ -1,6 +1,7 @@
 module LifecycleSpec (spec) where
 
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.Maybe (isJust)
 import Foreign.Marshal.Alloc (alloca)
 import Foreign.Ptr (castPtr, nullPtr, plusPtr)
 import Foreign.Storable (peek, poke)
@@ -13,12 +14,10 @@ import Test.Hspec
 -- | Virtual methods which note what runs, with the state they get.
 noting :: IORef [String] -> [Virtual () Int]
 noting seen =
-  [ unsafeBeforeReady "_enter_tree" (\_ _ _ -> note "enter"),
-    unsafeVirtual "_process" (\ref _ _ -> modifyState ref (+ 1) >> getState ref >>= note . ("process " ++) . show),
-    unsafeVirtual "_ready" (\ref _ _ -> getState ref >>= note . ("ready " ++) . show)
+  [ unsafeBeforeReady "_enter_tree" (\_ _ _ -> note seen "enter"),
+    unsafeVirtual "_process" (\ref _ _ -> modifyState ref (+ 1) >> getState ref >>= note seen . ("process " ++) . show),
+    unsafeVirtual "_ready" (\ref _ _ -> getState ref >>= note seen . ("ready " ++) . show)
   ]
-  where
-    note text = liftIO (modifyIORef' seen (++ [text]))
 
 -- | An object for instances, none of whose methods call into the engine.
 dummy :: IO (Obj ())
@@ -78,6 +77,103 @@ spec = describe "Lifecycle" $ do
   it "takes the result of the last of several implementations" $
     result (const (AtCreation (\_ -> pure 0))) [virtual answer (\_ -> pure 5), virtual answer (\_ -> pure 6)]
       `shouldReturn` 6
+
+  describe "a class derived from another class of the extension" $ do
+    it "runs only the implementation of the class of the object" $ do
+      seen <- newIORef []
+      parts <- derived (creation, [named seen process "base"]) (creation, [named seen process "child"])
+      runParts parts "_process" nullPtr nullPtr
+      readIORef seen `shouldReturn` ["child"]
+
+    it "runs the implementation of the class it is derived from if it has none" $ do
+      seen <- newIORef []
+      parts <- derived (creation, [named seen process "base"]) (creation, [])
+      runParts parts "_process" nullPtr nullPtr
+      readIORef seen `shouldReturn` ["base"]
+
+    it "runs the implementation of the class it is derived from with super" $ do
+      seen <- newIORef []
+      let child = virtualWithSuper process (\super ref -> super >> getState ref >>= note seen . ("child " ++) . show)
+      parts <- derived (creation, [named seen process "base"]) (AtCreation (\_ -> pure 1), [child])
+      runParts parts "_process" nullPtr nullPtr
+      readIORef seen `shouldReturn` ["base", "child 1"]
+
+    it "does nothing with super if no class it is derived from implements the method" $ do
+      seen <- newIORef []
+      let child = virtualWithSuper process (\super _ -> super >> note seen "child")
+      parts <- derived (creation, [named seen ready "base"]) (creation, [child])
+      runParts parts "_process" nullPtr nullPtr
+      readIORef seen `shouldReturn` ["child"]
+
+    it "makes the states starting with the class it is derived from" $ do
+      seen <- newIORef []
+      _ <- derived (AtCreation (\_ -> note seen "base" >> pure 0), []) (AtCreation (\_ -> note seen "child" >> pure 0), [])
+      readIORef seen `shouldReturn` ["base", "child"]
+
+    it "makes every state of _ready before the implementation of _ready runs" $ do
+      seen <- newIORef []
+      let making name = AtReady (\_ -> note seen ("make " ++ name) >> pure 0)
+      parts <- derived (making "base", [named seen ready "base"]) (making "child", [named seen ready "child"])
+      runParts parts "_ready" nullPtr nullPtr
+      runParts parts "_ready" nullPtr nullPtr
+      readIORef seen `shouldReturn` ["make base", "make child", "child", "child"]
+
+    it "makes the state of _ready of a class whose _ready does not run" $ do
+      seen <- newIORef []
+      parts <- derived (AtReady (\_ -> pure 7), []) (creation, [named seen ready "child"])
+      runParts parts "_ready" nullPtr nullPtr
+      found <- partInstanceState "Base" parts
+      isJust (found :: Maybe (Ref Int)) `shouldBe` True
+
+    it "finds the state of each class by its name" $ do
+      parts <- derived (AtCreation (\_ -> pure 3), []) (AtCreation (\_ -> pure 4), [])
+      base <- partInstanceState "Base" parts >>= traverse (runGodot noEngine . getState)
+      child <- partInstanceState "Child" parts >>= traverse (runGodot noEngine . getState)
+      (base, child) `shouldBe` (Just (3 :: Int), Just (4 :: Int))
+      wrongType <- partInstanceState "Base" parts
+      isJust (wrongType :: Maybe (Ref String)) `shouldBe` False
+      missing <- partInstanceState "Other" parts
+      isJust (missing :: Maybe (Ref Int)) `shouldBe` False
+
+    it "writes the result of the class of the object after the one of super" $ do
+      let base = virtual answer (\_ -> pure 5)
+      derivedResult [base] [virtualWithSuper answer (\super _ -> super >> pure 6)] `shouldReturn` 6
+      derivedResult [base] [] `shouldReturn` 5
+      derivedResult [] [virtualWithSuper answer (\super _ -> super >> pure 6)] `shouldReturn` 6
+
+-- | A state of 0 from the creation on.
+creation :: Lifecycle () Int
+creation = AtCreation (\_ -> pure 0)
+
+note :: IORef [String] -> String -> GodotM ()
+note seen text = liftIO (modifyIORef' seen (++ [text]))
+
+-- | A method without arguments and result.
+process :: VirtualMethod () (GodotM ())
+process = unsafeVirtualMethod "_process" (\_ -> pure ()) (\implementation _ _ -> implementation)
+
+ready :: VirtualMethod () (GodotM ())
+ready = unsafeVirtualMethod "_ready" (\_ -> pure ()) (\implementation _ _ -> implementation)
+
+-- | An implementation which notes the text.
+named :: IORef [String] -> VirtualMethod () (GodotM ()) -> String -> Virtual () Int
+named seen method text = virtual method (\_ -> note seen text)
+
+-- | The instance of an object of a class Child, derived from a class Base.
+derived :: (Lifecycle () Int, [Virtual () Int]) -> (Lifecycle () Int, [Virtual () Int]) -> IO Parts
+derived (baseLife, baseVirtuals) (childLife, childVirtuals) = runGodot noEngine $ do
+  object <- liftIO dummy
+  addPart "Base" baseLife baseVirtuals object (noParts nullPtr)
+    >>= addPart "Child" childLife childVirtuals object
+
+-- | The result of a call of 'answer' on an object of a derived class.
+derivedResult :: [Virtual () Int] -> [Virtual () Int] -> IO Int
+derivedResult baseVirtuals childVirtuals = do
+  parts <- derived (creation, baseVirtuals) (creation, childVirtuals)
+  alloca $ \pointer -> do
+    poke pointer 100
+    runParts parts "_answer" nullPtr (castPtr pointer)
+    peek pointer
 
 -- | A method which returns a number, with -1 for a call which reaches no
 -- implementation.

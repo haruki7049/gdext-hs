@@ -100,6 +100,7 @@ import Foreign.Ptr (Ptr, castPtr, nullFunPtr, nullPtr)
 import Foreign.Storable (Storable (..))
 import qualified GHC.Foreign as GHC
 import GHC.IO.Encoding (utf8)
+import Godot.ClassRegistry (Classes, newClasses)
 import Godot.Connections (Connections, Entry (entryReleased), disconnections, newConnections, takeEntries)
 import Godot.Handle
 import Godot.Interface
@@ -118,7 +119,9 @@ data Context = Context
     -- | The functions which are connected to signals
     connections :: Connections,
     -- | Every value which has to be released
-    handles :: HandleStore
+    handles :: HandleStore,
+    -- | The classes of the extension and the instances of their objects
+    classes :: Classes
   }
 
 -- Calling into the engine -----------------------------------------------------
@@ -194,6 +197,7 @@ newContext api libraryPtr =
     <*> newIORef Map.empty
     <*> newConnections
     <*> newHandleStore
+    <*> newClasses
 
 -- | Releases every remaining value and frees the context.
 freeContext :: Context -> IO ()

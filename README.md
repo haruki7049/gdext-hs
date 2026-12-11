@@ -40,6 +40,7 @@ Reasons of the failures:
 | [`packages/example-vr-sandbox`](packages/example-vr-sandbox/README.md) | A sandbox for VR with OpenXR |
 | [`packages/example-gdcompositor`](packages/example-gdcompositor/README.md) | A Wayland compositor inside a Godot node (Linux only) |
 | `packages/smoketest-signal-arguments` | A smoke test, run by `nix flake check`: Haskell functions connected to the signals of an extension class get arguments which the engine converts |
+| `packages/smoketest-inheritance` | A smoke test, run by `nix flake check`: extension classes which are derived from other extension classes |
 
 ## Getting started
 
@@ -48,7 +49,11 @@ repository. It provides Godot 4.5 and the other tools of the project.
 
 Without the development shell, use Cabal 3.14 or later (below 3.19): `gdext`
 and `hswlroots` use `build-type: Hooks`, whose setup depends on `Cabal` and
-`Cabal-hooks` in that range.
+`Cabal-hooks` in that range. The test suites of `gdext-tests`, `example-tetris`
+and `example-vr-sandbox` find their specs with `hspec-discover`, which GHC runs
+as a program, so put the `hspec-discover` executable in `PATH` (for example with
+`cabal install --ignore-project hspec-discover`). The development shell already
+provides it.
 
 ```sh
 # Build everything
