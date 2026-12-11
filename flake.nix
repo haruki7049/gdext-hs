@@ -137,6 +137,7 @@
                   smoketest-signal-arguments/haskell \
                   smoketest-unicode-names/haskell \
                   smoketest-inheritance/haskell \
+                  smoketest-held-objects/haskell \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "hswlroots hswlroots-tests example-gdcompositor/haskell example-vr-sandbox/haskell"} \
                   >>cabal.project
                 # The test suites of the examples are in the packages of the examples.
@@ -148,6 +149,7 @@
                   packages/example-tetris/haskell/test packages/smoketest-signal-arguments/haskell/src \
                   packages/smoketest-unicode-names/haskell/src \
                   packages/smoketest-inheritance/haskell/src \
+                  packages/smoketest-held-objects/haskell/src \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots-tests/test packages/example-gdcompositor/haskell/src packages/example-gdcompositor/haskell/test packages/example-vr-sandbox/haskell/src packages/example-vr-sandbox/haskell/test"} \
                   -name '*.hs')
 
@@ -212,6 +214,13 @@
                 package = self'.packages.smoketest-inheritance;
                 library = "libsmoketest-inheritance-plugin.so";
                 gdextension = "inheritance.gdextension";
+              };
+              smoke-held-objects = smokeCheck {
+                name = "held-objects";
+                directory = "smoketest-held-objects";
+                package = self'.packages.smoketest-held-objects;
+                library = "libsmoketest-held-objects-plugin.so";
+                gdextension = "held-objects.gdextension";
               };
             };
 

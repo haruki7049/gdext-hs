@@ -42,6 +42,7 @@ Reasons of the failures:
 | `packages/smoketest-signal-arguments` | A smoke test, run by `nix flake check`: Haskell functions connected to the signals of an extension class get arguments which the engine converts |
 | `packages/smoketest-unicode-names` | A smoke test, run by `nix flake check`: an extension class whose method, property, signal and argument are named in Japanese |
 | `packages/smoketest-inheritance` | A smoke test, run by `nix flake check`: extension classes which are derived from other extension classes |
+| `packages/smoketest-held-objects` | A smoke test, run by `nix flake check`: the engine shuts down while Haskell holds objects of the extension |
 
 ## Getting started
 
