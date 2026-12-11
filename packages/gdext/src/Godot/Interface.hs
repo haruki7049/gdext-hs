@@ -79,7 +79,7 @@ type PtrMember = Ptr () -> Ptr () -> IO ()
 type PtrIndexed = Ptr () -> Int64 -> Ptr () -> IO ()
 
 data Interface = Interface
-  { stringNameNewWithLatin1Chars :: Ptr () -> CString -> Word8 -> IO (),
+  { stringNameNewWithUtf8Chars :: Ptr () -> CString -> IO (),
     stringNewWithUtf8Chars :: Ptr () -> CString -> IO (),
     stringToUtf8Chars :: Ptr () -> CString -> Int64 -> IO Int64,
     variantGetPtrConstructor :: CInt -> Int32 -> IO (FunPtr PtrConstructor),
@@ -130,9 +130,6 @@ data Interface = Interface
 
 foreign import ccall "dynamic"
   mkGetProcAddress :: GetProcAddress -> CString -> IO (FunPtr ())
-
-foreign import ccall "dynamic"
-  mkStringNameNew :: FunPtr (Ptr () -> CString -> Word8 -> IO ()) -> Ptr () -> CString -> Word8 -> IO ()
 
 foreign import ccall "dynamic"
   mkStringNew :: FunPtr (Ptr () -> CString -> IO ()) -> Ptr () -> CString -> IO ()
@@ -286,7 +283,7 @@ foreign import ccall "dynamic"
 loadInterface :: GetProcAddress -> IO Interface
 loadInterface getProcAddress =
   Interface
-    <$> load mkStringNameNew "string_name_new_with_latin1_chars"
+    <$> load mkStringNew "string_name_new_with_utf8_chars"
     <*> load mkStringNew "string_new_with_utf8_chars"
     <*> load mkStringToUtf8 "string_to_utf8_chars"
     <*> load mkGetConstructor "variant_get_ptr_constructor"

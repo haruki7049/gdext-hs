@@ -91,10 +91,9 @@ import Data.Int (Int64)
 import qualified Data.Map.Strict as Map
 import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
-import Foreign.C.String (castCharToCChar)
 import Foreign.C.Types (CInt)
 import Foreign.Marshal.Alloc (alloca, allocaBytes, free, mallocBytes)
-import Foreign.Marshal.Array (withArray0, withArrayLen)
+import Foreign.Marshal.Array (withArrayLen)
 import Foreign.Marshal.Utils (fromBool, toBool, with)
 import Foreign.Ptr (Ptr, castPtr, nullFunPtr, nullPtr)
 import Foreign.Storable (Storable (..))
@@ -225,7 +224,8 @@ releaseOpaque ctx value = do
   dropHandle (opaqueHandle value)
   releasePending (handles ctx)
 
--- | Returns a pointer to the cached @StringName@ with the given ASCII content.
+-- | Returns a pointer to the cached @StringName@ with the given content. Any
+-- text is fine, such as a method named in Japanese, since it is passed as UTF-8.
 stringName :: Context -> String -> IO (Ptr ())
 stringName ctx text = do
   cached <- Map.lookup text <$> readIORef (names ctx)
@@ -233,8 +233,7 @@ stringName ctx text = do
     Just name -> pure name
     Nothing -> do
       name <- mallocBytes pointerSizedBuiltin
-      withArray0 0 (map castCharToCChar text) $ \chars ->
-        stringNameNewWithLatin1Chars (interface ctx) name chars 0
+      GHC.withCString utf8 text (stringNameNewWithUtf8Chars (interface ctx) name)
       atomicModifyIORef' (names ctx) $ \m -> (Map.insert text name m, name)
 
 -- | What the action finds for the class with the name, which it runs only the
