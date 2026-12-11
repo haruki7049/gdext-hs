@@ -26,6 +26,7 @@ test-suite tests
     CodegenSpec
     DocumentationSpec
     EnumerationSpec
+    GuardSpec
     HandleSpec
     LifecycleSpec
     MonadSpec
