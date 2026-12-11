@@ -16,6 +16,8 @@ module Godot.Lifecycle
     Virtual,
     virtual,
     beforeReady,
+    virtualWithSuper,
+    beforeReadyWithSuper,
     unsafeVirtual,
     unsafeBeforeReady,
 
@@ -26,14 +28,25 @@ module Godot.Lifecycle
     lifecycleProperties,
     methodNames,
     dispatch,
+
+    -- * Instances of derived classes
+    Parts,
+    noParts,
+    addPart,
+    runParts,
+    partInstanceState,
   )
 where
 
 import Control.Monad (when)
+import Data.Dynamic (toDyn)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (nub)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
+import Data.Typeable (Typeable)
 import Foreign.Ptr (Ptr)
+import Godot.ClassRegistry (Part (..), Parts (..), partState, runParts)
 import Godot.Core
 import Godot.ValueType.Internal (Property)
 import Godot.VirtualMethod
@@ -88,9 +101,11 @@ data Virtual p s = Virtual
 -- | A call, given the pointers to the arguments and the one for the result
 type Call = Ptr (Ptr ()) -> Ptr () -> GodotM ()
 
+-- | What an implementation gets: the action which runs the implementation of
+-- the method of the class it is derived from, and the state or the object.
 data Body p s
-  = OnState (Ref s -> Call)
-  | OnObject (Obj p -> Call)
+  = OnState (GodotM () -> Ref s -> Call)
+  | OnObject (GodotM () -> Obj p -> Call)
 
 -- | Implements the method with a function which gets the state. It does not run
 -- before the state has been made, and never if making it has failed. A @_ready@
@@ -100,7 +115,7 @@ virtual method implementation =
   Virtual
     (virtualMethodName method)
     (virtualMethodDefault method)
-    (OnState (virtualMethodCall method . implementation))
+    (OnState (\_ -> virtualMethodCall method . implementation))
 
 -- | Implements the method with a function which runs at any time, such as for
 -- @_enter_tree@, which comes before @_ready@. It gets the engine object instead
@@ -110,17 +125,40 @@ beforeReady method implementation =
   Virtual
     (virtualMethodName method)
     (virtualMethodDefault method)
-    (OnObject (virtualMethodCall method . implementation))
+    (OnObject (\_ -> virtualMethodCall method . implementation))
+
+-- | Like 'virtual', for a class derived from another class of the extension
+-- which implements the method too. Only the implementation of the class of the
+-- object runs, as the one of a script does, so the function gets the action
+-- which runs the one of the class it is derived from, as @super@ does in a
+-- script. The action passes the arguments of the call on, and does not return
+-- the result of the method: the result of the function counts. If no class
+-- which the class is derived from implements the method, the action does
+-- nothing.
+virtualWithSuper :: VirtualMethod p f -> (GodotM () -> Ref s -> f) -> Virtual p s
+virtualWithSuper method implementation =
+  Virtual
+    (virtualMethodName method)
+    (virtualMethodDefault method)
+    (OnState (\super -> virtualMethodCall method . implementation super))
+
+-- | Like 'beforeReady', with the action of 'virtualWithSuper'.
+beforeReadyWithSuper :: VirtualMethod p f -> (GodotM () -> Obj p -> f) -> Virtual p s
+beforeReadyWithSuper method implementation =
+  Virtual
+    (virtualMethodName method)
+    (virtualMethodDefault method)
+    (OnObject (\super -> virtualMethodCall method . implementation super))
 
 -- | Like 'virtual', for a method which has no description, such as one with
 -- pointers. The function reads the arguments and writes the result itself, and
 -- nothing checks the name or what it does with the pointers.
 unsafeVirtual :: String -> (Ref s -> Ptr (Ptr ()) -> Ptr () -> GodotM ()) -> Virtual p s
-unsafeVirtual name = Virtual name (\_ -> pure ()) . OnState
+unsafeVirtual name = Virtual name (\_ -> pure ()) . OnState . const
 
 -- | Like 'unsafeVirtual', but runs at any time, as 'beforeReady' does.
 unsafeBeforeReady :: String -> (Obj p -> Ptr (Ptr ()) -> Ptr () -> GodotM ()) -> Virtual p s
-unsafeBeforeReady name = Virtual name (\_ -> pure ()) . OnObject
+unsafeBeforeReady name = Virtual name (\_ -> pure ()) . OnObject . const
 
 data Instance p s = Instance (Obj p) (IORef (Maybe (Ref s)))
 
@@ -154,18 +192,62 @@ methodNames lifecycle virtuals = nub (made ++ map virtualName virtuals)
 -- arguments and the one for the result. If several implement it, they run in
 -- their order, and the result of the last one counts.
 dispatch :: Lifecycle p s -> [Virtual p s] -> String -> Instance p s -> Ptr (Ptr ()) -> Ptr () -> GodotM ()
-dispatch lifecycle virtuals name (Instance object cell) arguments result = do
-  let matching = [implementation | implementation <- virtuals, virtualName implementation == name]
+dispatch lifecycle virtuals name made arguments result = do
   -- First, so that there is a result even if an implementation does not run or fails
-  liftIO (mapM_ (`virtualDefault` result) matching)
-  case lifecycle of
-    AtReady make | name == "_ready" -> do
-      existing <- liftIO (readIORef cell)
-      when (isNothing existing) $ do
-        state <- make object
-        liftIO (newIORef state >>= writeIORef cell . Just . Ref)
-    _ -> pure ()
-  mapM_ (run . virtualBody) matching
+  writeDefaults virtuals name result
+  when (name == "_ready") (makeAtReady lifecycle made)
+  runImplementations virtuals name made (pure ()) arguments result
+
+writeDefaults :: [Virtual p s] -> String -> Ptr () -> GodotM ()
+writeDefaults virtuals name result = liftIO (mapM_ (`virtualDefault` result) (matching virtuals name))
+
+matching :: [Virtual p s] -> String -> [Virtual p s]
+matching virtuals name = [implementation | implementation <- virtuals, virtualName implementation == name]
+
+-- | Makes the state of 'AtReady' if it does not exist yet.
+makeAtReady :: Lifecycle p s -> Instance p s -> GodotM ()
+makeAtReady (AtReady make) (Instance object cell) = do
+  existing <- liftIO (readIORef cell)
+  when (isNothing existing) $ do
+    state <- make object
+    liftIO (newIORef state >>= writeIORef cell . Just . Ref)
+makeAtReady _ _ = pure ()
+
+runImplementations :: [Virtual p s] -> String -> Instance p s -> GodotM () -> Ptr (Ptr ()) -> Ptr () -> GodotM ()
+runImplementations virtuals name (Instance object cell) super arguments result =
+  mapM_ (run . virtualBody) (matching virtuals name)
   where
-    run (OnState body) = liftIO (readIORef cell) >>= mapM_ (\state -> body state arguments result)
-    run (OnObject body) = body object arguments result
+    run (OnState body) = liftIO (readIORef cell) >>= mapM_ (\state -> body super state arguments result)
+    run (OnObject body) = body super object arguments result
+
+-- | The instance of an object which has no parts yet.
+noParts :: Ptr () -> Parts
+noParts object = Parts object [] Map.empty
+
+-- | Adds the part of the class with the name to the instance of an object of a
+-- class which is derived from it, or of the class itself, after the parts of
+-- the classes which it is derived from. It makes the state, if it is made when
+-- the object is created.
+addPart :: (Typeable s) => String -> Lifecycle p s -> [Virtual p s] -> Obj p -> Parts -> GodotM Parts
+addPart name lifecycle virtuals object parts = do
+  made@(Instance _ cell) <- createInstance lifecycle object
+  part <- withRunInIO $ \inGodot ->
+    pure
+      Part
+        { partImplements = not . null . matching virtuals,
+          partReady = inGodot (makeAtReady lifecycle made),
+          partRun = \method super arguments result -> inGodot $ do
+            writeDefaults virtuals method result
+            runImplementations virtuals method made (liftIO super) arguments result
+        }
+  pure
+    parts
+      { partsInOrder = partsInOrder parts ++ [part],
+        partsStates = Map.insert name (toDyn cell) (partsStates parts)
+      }
+
+-- | The state of the part of the class with the name, if it has been made.
+partInstanceState :: (Typeable s) => String -> Parts -> IO (Maybe (Ref s))
+partInstanceState name parts = case partState name parts of
+  Just cell -> readIORef cell
+  Nothing -> pure Nothing
