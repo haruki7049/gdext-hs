@@ -134,6 +134,7 @@
                 printf 'packages:\n' >cabal.project
                 printf '  ./packages/%s\n' \
                   gdext gdext-codegen gdext-tests example-echo-hello/haskell example-tetris/haskell \
+                  smoketest-signal-arguments/haskell \
                   smoketest-inheritance/haskell \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "hswlroots hswlroots-tests example-gdcompositor/haskell example-vr-sandbox/haskell"} \
                   >>cabal.project
@@ -143,7 +144,8 @@
                 files=$(find \
                   packages/gdext/src packages/gdext-codegen/src packages/gdext-tests/test \
                   packages/example-echo-hello/haskell/src packages/example-tetris/haskell/src \
-                  packages/example-tetris/haskell/test packages/smoketest-inheritance/haskell/src \
+                  packages/example-tetris/haskell/test packages/smoketest-signal-arguments/haskell/src \
+                  packages/smoketest-inheritance/haskell/src \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots-tests/test packages/example-gdcompositor/haskell/src packages/example-gdcompositor/haskell/test packages/example-vr-sandbox/haskell/src packages/example-vr-sandbox/haskell/test"} \
                   -name '*.hs')
 
@@ -187,6 +189,13 @@
                 gdextension = "vr-sandbox.gdextension";
                 variable = "VR_SANDBOX_SMOKE";
                 flags = "--xr-mode off";
+              };
+              smoke-signal-arguments = smokeCheck {
+                name = "signal-arguments";
+                directory = "smoketest-signal-arguments";
+                package = self'.packages.smoketest-signal-arguments;
+                library = "libsmoketest-signal-arguments-plugin.so";
+                gdextension = "signal-arguments.gdextension";
               };
               smoke-inheritance = smokeCheck {
                 name = "inheritance";

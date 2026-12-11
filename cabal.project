@@ -8,4 +8,5 @@ packages:
   ./packages/example-echo-hello/haskell
   ./packages/example-tetris/haskell
   ./packages/example-vr-sandbox/haskell
+  ./packages/smoketest-signal-arguments/haskell
   ./packages/smoketest-inheritance/haskell

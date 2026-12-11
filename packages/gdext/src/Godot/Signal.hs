@@ -144,6 +144,6 @@ connect = connectWith []
 
 -- | Like 'connect', with options.
 connectWith :: [ConnectOption] -> Obj o -> ObjectSignal p f -> Obj p -> f -> GodotM Connection
-connectWith options owner (ObjectSignal name _ call _) emitter function = do
+connectWith options owner (ObjectSignal name arguments call _) emitter function = do
   ownerId <- withContext $ \ctx -> instanceId ctx owner
-  connectFunction options ownerId name emitter (call function) (pure ())
+  connectFunction options ownerId name arguments emitter (call function) (pure ())

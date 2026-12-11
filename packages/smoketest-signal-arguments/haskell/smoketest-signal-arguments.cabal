@@ -1,0 +1,36 @@
+cabal-version: 3.14
+name:          smoketest-signal-arguments
+version:       0.1.0.0
+synopsis:
+  Checks that the signals of extension classes convert their arguments
+
+license:       MIT
+author:        haruki7049
+maintainer:    tontonkirikiri@gmail.com
+build-type:    Simple
+
+common warnings
+  ghc-options: -Wall
+
+foreign-library smoketest-signal-arguments-plugin
+  import:           warnings
+  type:             native-shared
+  hs-source-dirs:   plugin
+  default-language: Haskell2010
+  ghc-options:      -threaded
+  build-depends:
+    , base
+    , gdext
+    , smoketest-signal-arguments
+
+  other-modules:    Extension
+
+library
+  import:           warnings
+  hs-source-dirs:   src
+  exposed-modules:  SignalArguments
+  build-depends:
+    , base
+    , gdext
+
+  default-language: Haskell2010
