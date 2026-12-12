@@ -167,19 +167,22 @@
               '';
         in
         {
-          # Build every package, and run its test suite, in `nix flake check`. Load
-          # the files of the packages with HLS, and play the examples which have a
-          # smoke test. The packages in `linuxOnly` and the smoke tests are for Linux
-          # only.
+          # Build every package, and run its test suite, in `nix flake check`, and
+          # play the examples which have a smoke test. The packages in `linuxOnly`
+          # and the smoke tests are for Linux only.
           checks =
             lib.mapAttrs' (n: v: lib.nameValuePair "build-${n}" v) (
               lib.filterAttrs (
                 n: _: pkgs.stdenv.hostPlatform.isLinux || !(builtins.elem n linuxOnly)
               ) self'.packages
             )
-            // {
-              default-hls = hlsCheck;
-            }
+            # The check with HLS is left out for now. ghcide sometimes writes the
+            # .hi file of a module without its .hie file, and then HLS fails on the
+            # files which import that module. See
+            # https://github.com/haruki7049/gdext-hs/pull/70#issuecomment-7623923960.
+            # // {
+            #   default-hls = hlsCheck;
+            # }
             // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
               smoke-tetris = smokeCheck {
                 name = "tetris";
