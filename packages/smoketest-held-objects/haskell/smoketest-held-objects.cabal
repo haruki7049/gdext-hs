@@ -1,0 +1,36 @@
+cabal-version: 3.14
+name:          smoketest-held-objects
+version:       0.1.0.0
+synopsis:
+  Checks that the engine shuts down while Haskell holds objects of the extension
+
+license:       MIT
+author:        haruki7049
+maintainer:    tontonkirikiri@gmail.com
+build-type:    Simple
+
+common warnings
+  ghc-options: -Wall
+
+foreign-library smoketest-held-objects-plugin
+  import:           warnings
+  type:             native-shared
+  hs-source-dirs:   plugin
+  default-language: Haskell2010
+  ghc-options:      -threaded
+  build-depends:
+    , base
+    , gdext
+    , smoketest-held-objects
+
+  other-modules:    Extension
+
+library
+  import:           warnings
+  hs-source-dirs:   src
+  exposed-modules:  HeldObjects
+  build-depends:
+    , base
+    , gdext
+
+  default-language: Haskell2010

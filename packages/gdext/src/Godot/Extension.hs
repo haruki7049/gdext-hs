@@ -38,7 +38,8 @@ import Language.Haskell.TH.Syntax (ForeignSrcLang (LangC), addForeignSource)
 
 -- | Called once the node classes are available, with the version string of the
 -- running engine. It registers the classes of the extension and returns the
--- action which unregisters them.
+-- action which unregisters them. The values which Haskell held, such as those in
+-- the states of objects, are released before that action runs.
 type Setup = String -> GodotM (GodotM ())
 
 -- | @GDEXTENSION_INITIALIZATION_SCENE@, where node classes become available
@@ -69,7 +70,10 @@ initializeExtension setup getProcAddress libraryPtr initialization =
           shutdown <- wrapMainLoopCallback (guarded "shutdown" () (shutDown ctx))
           registerShutdown api libraryPtr shutdown
           unregister <- runGodot ctx (setup version)
-          writeIORef cleanup (runGodot ctx unregister >> freeContext ctx)
+          writeIORef cleanup $ do
+            releaseHeldValues ctx
+            runGodot ctx unregister
+            freeContext ctx
 
     deinitialize <- wrapLevelCallback $ \_userdata level ->
       when (level == sceneLevel) $

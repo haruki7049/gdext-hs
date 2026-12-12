@@ -43,6 +43,7 @@ Reasons of the failures:
 | `packages/smoketest-unicode-names` | A smoke test, run by `nix flake check`: an extension class whose method, property, signal and argument are named in Japanese |
 | `packages/smoketest-inheritance` | A smoke test, run by `nix flake check`: extension classes which are derived from other extension classes |
 | `packages/smoketest-script-callables` | A smoke test, run by `nix flake check`: an extension class which drops and keeps lambdas of GDScript, and the engine shutting down cleanly afterwards |
+| `packages/smoketest-held-objects` | A smoke test, run by `nix flake check`: the engine shuts down while Haskell holds objects of the extension |
 
 ## Getting started
 

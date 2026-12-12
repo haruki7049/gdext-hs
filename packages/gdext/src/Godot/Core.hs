@@ -10,6 +10,7 @@ module Godot.Core
   ( -- * Context
     Context (..),
     newContext,
+    releaseHeldValues,
     freeContext,
     releasePendingValues,
     shutDown,
@@ -203,15 +204,23 @@ newContext api libraryPtr =
     <*> newClasses
     <*> newIORef False
 
--- | Releases every remaining value and frees the context.
-freeContext :: Context -> IO ()
-freeContext ctx = do
+-- | Releases every value which Haskell still holds, even those which the state
+-- of an object refers to, and disconnects the signals. The classes of the
+-- extension have to be registered still: a value may be the last reference to
+-- an object of one of them, such as one of a cycle of references, and the
+-- engine frees such an object with the callbacks of its class.
+releaseHeldValues :: Context -> IO ()
+releaseHeldValues ctx = do
   -- Signals must not call into an extension which is gone.
   disconnections (connections ctx) >>= sequence_
   -- What the engine has not given up, such as callables which it still holds
   takeEntries (connections ctx) >>= mapM_ entryReleased
-  -- Releasing calls into the engine, which needs the cached names.
   closeHandleStore (handles ctx)
+
+-- | Frees the context, once 'releaseHeldValues' has released its values. Those
+-- need the cached names, as releasing calls into the engine.
+freeContext :: Context -> IO ()
+freeContext ctx = do
   cached <- readIORef (names ctx)
   forM_ (Map.elems cached) $ \name -> do
     destroy ctx typeStringName name
