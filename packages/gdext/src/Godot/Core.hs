@@ -12,6 +12,8 @@ module Godot.Core
     newContext,
     freeContext,
     releasePendingValues,
+    shutDown,
+    releaseWhileShuttingDown,
     releaseOpaque,
     stringName,
     cachedClassName,
@@ -86,7 +88,7 @@ where
 import Control.Exception (Exception (..), bracket_, throwIO)
 import Control.Monad (forM_, when)
 import Control.Monad.IO.Unlift (MonadIO (..), MonadUnliftIO (..))
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import qualified Data.Map.Strict as Map
 import Data.Proxy (Proxy (..))
@@ -120,7 +122,9 @@ data Context = Context
     -- | Every value which has to be released
     handles :: HandleStore,
     -- | The classes of the extension and the instances of their objects
-    classes :: Classes
+    classes :: Classes,
+    -- | Whether the engine is shutting down, see 'shutDown'
+    shuttingDown :: IORef Bool
   }
 
 -- Calling into the engine -----------------------------------------------------
@@ -197,6 +201,7 @@ newContext api libraryPtr =
     <*> newConnections
     <*> newHandleStore
     <*> newClasses
+    <*> newIORef False
 
 -- | Releases every remaining value and frees the context.
 freeContext :: Context -> IO ()
@@ -216,6 +221,29 @@ freeContext ctx = do
 -- engine do this on entry. Only the main thread releases anything.
 releasePendingValues :: Context -> IO ()
 releasePendingValues ctx = releasePending (handles ctx)
+
+-- | Called when the engine starts to shut down, before it frees the scene and
+-- before the script languages finish. Values which the scripts made, such as
+-- the lambdas of GDScript, have to be destroyed before then. So this releases
+-- every value which Haskell no longer refers to, and from now on so does
+-- 'releaseWhileShuttingDown', for the values which the freed objects held.
+shutDown :: Context -> IO ()
+shutDown ctx = do
+  writeIORef (shuttingDown ctx) True
+  releaseUnreferenced ctx
+
+-- | Releases every value which Haskell no longer refers to, if the engine is
+-- shutting down. For the callbacks which free what Haskell holds.
+releaseWhileShuttingDown :: Context -> IO ()
+releaseWhileShuttingDown ctx = do
+  shutting <- readIORef (shuttingDown ctx)
+  when shutting (releaseUnreferenced ctx)
+
+-- | Finds every value which nothing refers to, and destroys it.
+releaseUnreferenced :: Context -> IO ()
+releaseUnreferenced ctx = do
+  collectUnused
+  releasePendingValues ctx
 
 -- | Gives up the value at once, if on the main thread of the engine, and with
 -- the next release otherwise. It must not be used afterwards.
