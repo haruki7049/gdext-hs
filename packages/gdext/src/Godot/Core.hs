@@ -270,7 +270,7 @@ stringName ctx text = do
     Just name -> pure name
     Nothing -> do
       name <- mallocBytes pointerSizedBuiltin
-      GHC.withCString utf8 text (stringNameNewWithUtf8Chars (interface ctx) name)
+      GHC.withCString utf8 (withoutNul text) (stringNameNewWithUtf8Chars (interface ctx) name)
       atomicModifyIORef' (names ctx) $ \m -> (Map.insert text name m, name)
 
 -- | What the action finds for the class with the name, which it runs only the
@@ -394,11 +394,17 @@ construct ctx variantType index destination arguments = do
   constructor <- variantGetPtrConstructor (interface ctx) variantType (fromIntegral index)
   withArrayLen arguments $ \_ array -> callConstructor constructor destination array
 
+-- | The text with each NUL replaced by U+FFFD, as the engine does where it
+-- converts text with a NUL. Its functions which make a @String@ end the text at
+-- the first NUL, so a NUL would silently cut the rest.
+withoutNul :: String -> String
+withoutNul = map (\c -> if c == '\0' then '\xFFFD' else c)
+
 withString :: Context -> String -> (Ptr () -> IO r) -> IO r
 withString ctx text action =
   allocaBytes pointerSizedBuiltin $ \string ->
     bracket_
-      (GHC.withCString utf8 text (stringNewWithUtf8Chars (interface ctx) string))
+      (GHC.withCString utf8 (withoutNul text) (stringNewWithUtf8Chars (interface ctx) string))
       (destroy ctx typeString string)
       (action string)
 

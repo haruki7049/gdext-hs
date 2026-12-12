@@ -34,6 +34,14 @@ func _ready() -> void:
 		problems.append("the script heard %s" % [heard])
 	if node.received() != "跳んだ 4":
 		problems.append("Haskell received %s" % [node.received()])
+	# A NUL does not cut the text which goes to the engine or comes from it: it
+	# becomes U+FFFD, as it does in GDScript.
+	var made = node.make_nul()
+	if made.length() != 3 or made[0] != "a" or made[1] != char(0xFFFD) or made[2] != "b":
+		problems.append("make_nul gave %s" % [made.to_utf32_buffer()])
+	var codes = node.codes("a" + char(0) + "b")
+	if codes != "[97,65533,98]":
+		problems.append("Haskell got the code points %s" % [codes])
 	if problems.is_empty():
 		print("[SMOKE] PASS")
 	else:
