@@ -4,12 +4,17 @@
 -- Haskell.
 module UnicodeNames (unicodeNames) where
 
+import Control.Concurrent (forkOS)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Monad (replicateM, replicateM_)
+import Data.IORef (readIORef)
 import Data.Int (Int64)
 import Data.List (intercalate)
+import qualified Data.Map.Strict as Map
 import Godot.Class
 import Godot.ClassTags (nodeClass)
 import Godot.ClassTypes (Node, NodeTag)
-import Godot.Core (GodotM, ObjectTag)
+import Godot.Core (Context (names), GodotM, ObjectTag, askContext, liftIO, stringName)
 import Godot.Member
 import Godot.Signal (ObjectSignal, connect, declare, emit, signal)
 import Godot.ValueType
@@ -38,6 +43,26 @@ unicodeNames =
       virtuals = [virtual nodeVirtualReady ready],
       methods =
         [ method "received" (returns string) (fmap (intercalate "|" . received) . getState),
+          -- Asks for the same new names from several threads at once, and counts
+          -- the names for which a thread got another pointer than the one which
+          -- stays cached
+          method "race_names" (returns int) $ \_ -> do
+            ctx <- askContext
+            liftIO $ do
+              let keys = ["race-" ++ show k | k <- [0 .. 1999 :: Int]]
+              start <- newEmptyMVar
+              done <- replicateM 8 $ do
+                finished <- newEmptyMVar
+                _ <- forkOS $ do
+                  takeMVar start
+                  mapM (stringName ctx) keys >>= putMVar finished
+                pure finished
+              replicateM_ 8 (putMVar start ())
+              got <- mapM takeMVar done
+              cached <- readIORef (names ctx)
+              pure . fromIntegral . length $
+                [ () | (key, i) <- zip keys [0 ..], any (\pointers -> pointers !! i /= cached Map.! key) got
+                ],
           -- Returns twice the height times the speed, and emits 跳んだ
           method "ジャンプ" (arg "高さ" int $ returns int) $ \ref height -> do
             s <- getState ref

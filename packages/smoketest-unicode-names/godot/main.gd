@@ -34,6 +34,10 @@ func _ready() -> void:
 		problems.append("the script heard %s" % [heard])
 	if node.received() != "跳んだ 4":
 		problems.append("Haskell received %s" % [node.received()])
+	# The same new names from several threads at once give one pointer each.
+	var split = node.race_names()
+	if split != 0:
+		problems.append("%s names were made more than once" % [split])
 	if problems.is_empty():
 		print("[SMOKE] PASS")
 	else:
