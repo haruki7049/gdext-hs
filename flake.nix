@@ -75,8 +75,10 @@
 
           # Plays an example of the game, or a smoke test of `packages/smoketest-*`,
           # in a window-less Godot with the library which Nix has built, and checks
-          # that its smoke test passes. The project is copied, as Godot writes into
-          # it. A smoke test of `packages/smoketest-*` needs no variable.
+          # that its smoke test passes and that Godot exits normally: the builder
+          # runs with pipefail, so a crash on the way out fails the check too. The
+          # project is copied, as Godot writes into it. A smoke test of
+          # `packages/smoketest-*` needs no variable.
           smokeCheck =
             {
               name,
@@ -137,6 +139,7 @@
                   smoketest-signal-arguments/haskell \
                   smoketest-unicode-names/haskell \
                   smoketest-inheritance/haskell \
+                  smoketest-script-callables/haskell \
                   smoketest-held-objects/haskell \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "hswlroots hswlroots-tests example-gdcompositor/haskell example-vr-sandbox/haskell"} \
                   >>cabal.project
@@ -149,6 +152,7 @@
                   packages/example-tetris/haskell/test packages/smoketest-signal-arguments/haskell/src \
                   packages/smoketest-unicode-names/haskell/src \
                   packages/smoketest-inheritance/haskell/src \
+                  packages/smoketest-script-callables/haskell/src \
                   packages/smoketest-held-objects/haskell/src \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots-tests/test packages/example-gdcompositor/haskell/src packages/example-gdcompositor/haskell/test packages/example-vr-sandbox/haskell/src packages/example-vr-sandbox/haskell/test"} \
                   -name '*.hs')
@@ -217,6 +221,13 @@
                 package = self'.packages.smoketest-inheritance;
                 library = "libsmoketest-inheritance-plugin.so";
                 gdextension = "inheritance.gdextension";
+              };
+              smoke-script-callables = smokeCheck {
+                name = "script-callables";
+                directory = "smoketest-script-callables";
+                package = self'.packages.smoketest-script-callables;
+                library = "libsmoketest-script-callables-plugin.so";
+                gdextension = "script-callables.gdextension";
               };
               smoke-held-objects = smokeCheck {
                 name = "held-objects";

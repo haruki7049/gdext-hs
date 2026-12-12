@@ -224,6 +224,7 @@ registerClass (ClassSpec this life implementations ownMethods ownSignals) = with
       parts <- deRefStablePtr stable
       deleteObject registry (partsObject parts)
       freeStablePtr stable
+      releaseWhileShuttingDown ctx
 
   getVirtual <- wrapGetVirtual $ \_classData requested _hash ->
     guarded "get_virtual" nullFunPtr $ do

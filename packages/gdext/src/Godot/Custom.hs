@@ -64,6 +64,7 @@ makeCallbacks ctx = callbacks (connections ctx) $ do
   release <- wrapFree $ \userdata -> do
     released <- takeEntry (connections ctx) (keyOf userdata)
     mapM_ (\entry -> guarded (entryLabel entry) () (entryReleased entry)) released
+    guarded "free" () (releaseWhileShuttingDown ctx)
   valid <- wrapValid $ \userdata ->
     guarded "is_valid" 0 $
       lookupEntry (connections ctx) (keyOf userdata)

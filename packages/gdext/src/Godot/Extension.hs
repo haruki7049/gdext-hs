@@ -49,6 +49,9 @@ sceneLevel = 2
 foreign import ccall "wrapper"
   wrapLevelCallback :: LevelCallback -> IO (FunPtr LevelCallback)
 
+foreign import ccall "wrapper"
+  wrapMainLoopCallback :: MainLoopCallback -> IO (FunPtr MainLoopCallback)
+
 -- | The body of the entry point: runs the 'Setup' when Godot initializes the
 -- scene level, and undoes it on de-initialization. Returns 1 on success.
 initializeExtension :: Setup -> GetProcAddress -> Ptr () -> Ptr () -> IO Word8
@@ -63,6 +66,9 @@ initializeExtension setup getProcAddress libraryPtr initialization =
       when (level == sceneLevel) $
         guarded "initialize" () $ do
           ctx <- newContext api libraryPtr
+          -- Releases what Haskell no longer uses before the scripts are gone.
+          shutdown <- wrapMainLoopCallback (guarded "shutdown" () (shutDown ctx))
+          registerShutdown api libraryPtr shutdown
           unregister <- runGodot ctx (setup version)
           writeIORef cleanup $ do
             releaseHeldValues ctx
