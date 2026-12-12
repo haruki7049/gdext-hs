@@ -140,7 +140,8 @@ void hs_gd_create_callable(
     uint64_t object_id,
     GDExtensionCallableCustomCall call,
     GDExtensionCallableCustomIsValid is_valid,
-    GDExtensionCallableCustomFree release) {
+    GDExtensionCallableCustomFree release,
+    GDExtensionCallableCustomGetArgumentCount argument_count) {
   GDExtensionCallableCustomInfo2 info = {
       .callable_userdata = userdata,
       .token = token,
@@ -148,6 +149,7 @@ void hs_gd_create_callable(
       .call_func = call,
       .is_valid_func = is_valid,
       .free_func = release,
+      .get_argument_count_func = argument_count,
   };
   create(r_callable, &info);
 }

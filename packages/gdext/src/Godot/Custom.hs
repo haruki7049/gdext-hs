@@ -39,6 +39,9 @@ foreign import ccall "wrapper"
 foreign import ccall "wrapper"
   wrapFree :: FreeCallback -> IO (FunPtr FreeCallback)
 
+foreign import ccall "wrapper"
+  wrapArgumentCount :: ArgumentCountCallback -> IO (FunPtr ArgumentCountCallback)
+
 foreign import ccall unsafe "hs_gd_create_callable"
   createCallable ::
     FunPtr () ->
@@ -49,6 +52,7 @@ foreign import ccall unsafe "hs_gd_create_callable"
     FunPtr CallCallback ->
     FunPtr ValidCallback ->
     FunPtr FreeCallback ->
+    FunPtr ArgumentCountCallback ->
     IO ()
 
 makeCallbacks :: Context -> IO Callbacks
@@ -69,14 +73,19 @@ makeCallbacks ctx = callbacks (connections ctx) $ do
     guarded "is_valid" 0 $
       lookupEntry (connections ctx) (keyOf userdata)
         >>= maybe (pure 0) (fmap fromBool . entryValid)
-  pure (Callbacks call release valid)
+  count <- wrapArgumentCount $ \userdata known ->
+    guarded "get_argument_count" 0 $ do
+      found <- lookupEntry (connections ctx) (keyOf userdata)
+      poke known (maybe 0 (const 1) found)
+      pure (maybe 0 entryArguments found)
+  pure (Callbacks call release valid count)
   where
     keyOf = fromIntegral . ptrToIntPtr
 
 -- | A callable which calls the function of the key, for the owner with the
 -- instance id. The value is released once Haskell no longer refers to it.
 newCustomCallable :: Context -> Callbacks -> Int -> Word64 -> IO Callable
-newCustomCallable ctx (Callbacks call release valid) key owner = do
+newCustomCallable ctx (Callbacks call release valid count) key owner = do
   let variantType = opaqueType (Proxy :: Proxy Callable)
   value <- mallocBytes (opaqueSize (Proxy :: Proxy Callable))
   createCallable
@@ -88,6 +97,7 @@ newCustomCallable ctx (Callbacks call release valid) key owner = do
     call
     valid
     release
+    count
   opaqueFromHandle <$> newHandle (handles ctx) value (destroy ctx variantType value >> free value)
 
 -- | Runs the action with such a callable, and gives up the value afterwards: the

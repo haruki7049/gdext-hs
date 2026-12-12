@@ -101,7 +101,7 @@ connectFunction options ownerId name wanted emitter function released = withCont
             else mapM (peekVariant ctx) pointers
         runGodot ctx (function given)
   made <- makeCallbacks ctx
-  insertEntry live key (Entry ("signal " ++ name) invoke (runGodot ctx (disconnect connection)) released (pure True))
+  insertEntry live key (Entry ("signal " ++ name) invoke (runGodot ctx (disconnect connection)) released (pure True) (length wanted))
   result <- withCallable ctx made key ownerId $ \callable ->
     runGodot ctx (objectConnect (asObject emitter) name callable (foldl (\flags option -> flags .|. flag option) 0 options))
   case result of
