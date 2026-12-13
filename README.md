@@ -44,6 +44,7 @@ Reasons of the failures:
 | `packages/smoketest-inheritance` | A smoke test, run by `nix flake check`: extension classes which are derived from other extension classes |
 | `packages/smoketest-script-callables` | A smoke test, run by `nix flake check`: an extension class which drops and keeps lambdas of GDScript, and the engine shutting down cleanly afterwards |
 | `packages/smoketest-held-objects` | A smoke test, run by `nix flake check`: the engine shuts down while Haskell holds objects of the extension |
+| `packages/smoketest-early-init` | A smoke test, run by `nix flake check`: an extension which runs code when the engine initializes the servers level, before the scene level |
 
 ## Getting started
 
