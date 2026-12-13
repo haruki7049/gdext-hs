@@ -114,10 +114,11 @@ registerMethod ctx classPointer cls stateOf (Method name signature function) = d
         case decoded of
           Left index -> fail ("Unexpected value of the argument " ++ fst (arguments !! index))
           Right run -> do
-            Returned value write <- run
+            Returned value write released <- run
             if asVariant
               then liftIO (S.returnVariant ctx result value)
               else write result
+            released
 
   methodName <- stringName ctx name
   withPropertyInfos ctx (("", returned) : arguments) $ \infos ->

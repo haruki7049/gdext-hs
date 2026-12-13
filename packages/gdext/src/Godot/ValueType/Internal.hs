@@ -60,7 +60,10 @@ data Type a = Type
     -- initialized value except for plain memory
     typeWrite :: Ptr () -> a -> GodotM (),
     -- | Writes the result of a call with pointers which yields no value
-    typeZero :: Ptr () -> IO ()
+    typeZero :: Ptr () -> IO (),
+    -- | Runs once the engine has the result of a call, to give up what Haskell
+    -- holds of the value
+    typeReleased :: a -> GodotM ()
   }
 
 -- | A property of an extension class whose state is @s@

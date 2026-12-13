@@ -22,6 +22,19 @@ func _ready() -> void:
 	second.keep(first)
 	if first.kept() != second or second.kept() != first:
 		problems.append("the boxes did not keep each other")
+	# An object which Haskell returns, or which the script gave it and it gave up,
+	# is freed as soon as the script drops it, without a collection by GHC.
+	var made = weakref($Node.make_ref())
+	if made.get_ref() != null:
+		problems.append("the object which Haskell returned is still alive")
+	var given = RefCounted.new()
+	var watched = weakref(given)
+	$Node.let_go(given)
+	if given.get_reference_count() != 1:
+		problems.append("the script has %s references after let_go" % [given.get_reference_count()])
+	given = null
+	if watched.get_ref() != null:
+		problems.append("the object which Haskell let go of is still alive")
 	if problems.is_empty():
 		print("[SMOKE] PASS")
 	else:
