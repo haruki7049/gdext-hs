@@ -5,29 +5,37 @@
 module ScriptCallables (holderClass) where
 
 import Data.Int (Int64)
+import Godot.Callable (newCallable)
 import Godot.Class
 import Godot.ClassTags (nodeClass)
+import Godot.ClassTypes (Object, asObject)
 import Godot.Member
 import Godot.ValueType
 import Godot.Variant (Variant (..))
 
-newtype Holder = Holder
+data Holder = Holder
   { -- | What 'keep' was given last
-    kept :: Variant
+    kept :: Variant,
+    -- | The node, which owns the callables it makes
+    node :: Object
   }
 
 holderClass :: ClassSpec Holder
 holderClass =
   ClassSpec
     { thisClass = extensionClass "CallableHolder" nodeClass id,
-      lifecycle = AtCreation (\_ -> pure (Holder VariantNil)),
+      lifecycle = AtCreation (pure . Holder VariantNil . asObject),
       virtuals = [],
       methods =
         [ -- Takes a callable and lets go of it
           method "take" (arg "callable" callable $ returns int) (\_ _ -> pure (1 :: Int64)),
           -- Keeps the value until the next call, or until the node is freed
-          method "keep" (arg "value" variant noMore) (\ref value -> putState ref (Holder value)),
-          method "kept" (returns variant) (fmap kept . getState)
+          method "keep" (arg "value" variant noMore) (\ref value -> modifyState ref (\holder -> holder {kept = value})),
+          method "kept" (returns variant) (fmap kept . getState),
+          -- A callable of two arguments, to check that the engine knows their number
+          method "make_adder" (returns callable) $ \ref -> do
+            holder <- getState ref
+            newCallable (node holder) (arg "a" int $ arg "b" int $ returns int) (\a b -> pure (a + b :: Int64))
         ],
       signals = []
     }

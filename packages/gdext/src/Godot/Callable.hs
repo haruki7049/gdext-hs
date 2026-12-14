@@ -24,7 +24,7 @@ import Godot.Connections
 import Godot.Core
 import Godot.Custom
 import Godot.Interface
-import Godot.Member.Internal (Signature)
+import Godot.Member.Internal (Signature (signatureArguments))
 
 -- | A callable for the owner which calls the function.
 newCallable :: Obj o -> Signature k f -> f -> GodotM Callable
@@ -41,5 +41,5 @@ newCallable owner signature function = withContext $ \ctx -> do
           else -- @GDEXTENSION_CALL_ERROR_INSTANCE_IS_NULL@
             poke (castPtr callError) (5 :: CInt)
   made <- makeCallbacks ctx
-  insertEntry live key (Entry "callable" invoke (removeEntry live key) (pure ()) alive)
+  insertEntry live key (Entry "callable" invoke (removeEntry live key) (pure ()) alive (length (signatureArguments signature)))
   newCustomCallable ctx made key ownerId

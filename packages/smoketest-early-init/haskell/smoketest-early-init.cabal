@@ -1,0 +1,36 @@
+cabal-version: 3.14
+name:          smoketest-early-init
+version:       0.1.0.0
+synopsis:
+  Checks that an extension can run code when the engine initializes the servers level
+
+license:       MIT
+author:        haruki7049
+maintainer:    tontonkirikiri@gmail.com
+build-type:    Simple
+
+common warnings
+  ghc-options: -Wall
+
+foreign-library smoketest-early-init-plugin
+  import:           warnings
+  type:             native-shared
+  hs-source-dirs:   plugin
+  default-language: Haskell2010
+  ghc-options:      -threaded
+  build-depends:
+    , base
+    , gdext
+    , smoketest-early-init
+
+  other-modules:    Extension
+
+library
+  import:           warnings
+  hs-source-dirs:   src
+  exposed-modules:  EarlyInit
+  build-depends:
+    , base
+    , gdext
+
+  default-language: Haskell2010

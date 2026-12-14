@@ -141,6 +141,7 @@
                   smoketest-inheritance/haskell \
                   smoketest-script-callables/haskell \
                   smoketest-held-objects/haskell \
+                  smoketest-early-init/haskell \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "hswlroots hswlroots-tests example-gdcompositor/haskell example-vr-sandbox/haskell"} \
                   >>cabal.project
                 # The test suites of the examples are in the packages of the examples.
@@ -154,6 +155,7 @@
                   packages/smoketest-inheritance/haskell/src \
                   packages/smoketest-script-callables/haskell/src \
                   packages/smoketest-held-objects/haskell/src \
+                  packages/smoketest-early-init/haskell/src \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots-tests/test packages/example-gdcompositor/haskell/src packages/example-gdcompositor/haskell/test packages/example-vr-sandbox/haskell/src packages/example-vr-sandbox/haskell/test"} \
                   -name '*.hs')
 
@@ -235,6 +237,13 @@
                 package = self'.packages.smoketest-held-objects;
                 library = "libsmoketest-held-objects-plugin.so";
                 gdextension = "held-objects.gdextension";
+              };
+              smoke-early-init = smokeCheck {
+                name = "early-init";
+                directory = "smoketest-early-init";
+                package = self'.packages.smoketest-early-init;
+                library = "libsmoketest-early-init-plugin.so";
+                gdextension = "early-init.gdextension";
               };
             };
 

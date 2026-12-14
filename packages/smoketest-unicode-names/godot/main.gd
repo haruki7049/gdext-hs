@@ -42,6 +42,10 @@ func _ready() -> void:
 	var codes = node.codes("a" + char(0) + "b")
 	if codes != "[97,65533,98]":
 		problems.append("Haskell got the code points %s" % [codes])
+	# The same new names from several threads at once give one pointer each.
+	var split = node.race_names()
+	if split != 0:
+		problems.append("%s names were made more than once" % [split])
 	if problems.is_empty():
 		print("[SMOKE] PASS")
 	else:

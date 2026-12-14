@@ -82,7 +82,7 @@ returns t =
   where
     done function = pure . Right $ do
       value <- function
-      pure (Returned (typeEncode t value) (\result -> typeWrite t result value))
+      pure (Returned (typeEncode t value) (\result -> typeWrite t result value) (typeReleased t value))
 
 -- | The end of the signature of a function without a result, and of the
 -- arguments of a signal.
@@ -97,7 +97,7 @@ noMore =
       signatureCollect = \() send -> send []
     }
   where
-    done function = pure (Right (Returned VariantNil nothing <$ function))
+    done function = pure (Right (Returned VariantNil nothing (pure ()) <$ function))
     nothing :: (Monad m) => Ptr () -> m ()
     nothing _ = pure ()
 
