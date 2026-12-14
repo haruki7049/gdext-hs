@@ -52,8 +52,9 @@ answerCall ctx label signature withFunction given givenCount result callError = 
                 case decoded of
                   Left index -> liftIO (refuse index)
                   Right run -> do
-                    Returned value _ <- run
+                    Returned value _ released <- run
                     liftIO $ forM_ (signatureResult signature) $ \_ -> S.returnVariant ctx result value
+                    released
   where
     arguments = signatureArguments signature
     count = length arguments

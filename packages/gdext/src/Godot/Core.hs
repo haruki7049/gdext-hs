@@ -33,6 +33,7 @@ module Godot.Core
     newRefCounted,
     constructObject,
     destroyObject,
+    releaseObject,
     singletonObject,
     adoptReference,
     NullObject (..),
@@ -346,6 +347,26 @@ destroyObject (Obj pointer Nothing) =
   withContext $ \ctx -> objectDestroy (interface ctx) pointer
 destroyObject (Obj _ (Just _)) =
   liftIO (ioError (userError "A RefCounted object is freed by releasing its references"))
+
+-- | Gives up the reference which Haskell holds to a @RefCounted@ object, at once
+-- if on the main thread of the engine, and with the next release otherwise. By
+-- default Haskell lets go of it only once GHC finds that nothing refers to it
+-- and the engine next calls into Haskell, so an object which a script has
+-- dropped can stay alive until then.
+--
+-- Call it once the engine has a reference of its own, such as after the object
+-- was put into an @Array@, or set as a property. Do not call it while that is
+-- not so, as the object is then freed: a method which returns the object does
+-- not give the engine its reference before it returns, so use 'newObject' as
+-- its result type instead.
+--
+-- Neither this 'Object' nor any other referring to it may be used afterwards.
+-- It does nothing for an object which is not @RefCounted@.
+releaseObject :: Obj c -> GodotM ()
+releaseObject (Obj _ (Just handle)) = withContext $ \ctx -> do
+  dropHandle handle
+  releasePending (handles ctx)
+releaseObject (Obj _ Nothing) = pure ()
 
 -- | The engine singleton with the name.
 singletonObject :: String -> GodotM Object

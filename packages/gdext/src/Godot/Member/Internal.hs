@@ -16,9 +16,9 @@ import Godot.Lifecycle (Ref)
 import Godot.ValueType.Internal (Info)
 import Godot.Variant (Variant)
 
--- | The result of a call: as a Variant, and written to the pointer of a call
--- with pointers
-data Returned = Returned Variant (Ptr () -> GodotM ())
+-- | The result of a call: as a Variant, written to the pointer of a call with
+-- pointers, and what runs once the engine has it
+data Returned = Returned Variant (Ptr () -> GodotM ()) (GodotM ())
 
 -- | The arguments and the result of a function of the type @f@. @k@ is @()@ for
 -- a signature without a result, which a signal needs.
