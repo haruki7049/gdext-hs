@@ -272,7 +272,15 @@ stringName ctx text = do
     Nothing -> do
       name <- mallocBytes pointerSizedBuiltin
       GHC.withCString utf8 text (stringNameNewWithUtf8Chars (interface ctx) name)
-      atomicModifyIORef' (names ctx) $ \m -> (Map.insert text name m, name)
+      -- Another thread may have cached the name since the lookup. Keep that one,
+      -- so that every thread gets the same pointer, and free this one.
+      kept <- atomicModifyIORef' (names ctx) $ \m -> case Map.lookup text m of
+        Just earlier -> (m, earlier)
+        Nothing -> (Map.insert text name m, name)
+      when (kept /= name) $ do
+        destroy ctx typeStringName name
+        free name
+      pure kept
 
 -- | What the action finds for the class with the name, which it runs only the
 -- first time.
