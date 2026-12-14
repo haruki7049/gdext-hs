@@ -6,12 +6,14 @@ module Extension () where
 
 import Godot.Class (registerClass)
 import Godot.Extension (Setup, exportExtension)
-import HeldObjects (valueBox, valueNode)
+import HeldObjects (failNode, failRef, valueBox, valueNode)
 
 setup :: Setup
 setup _ = do
   unregisterBox <- registerClass valueBox
   unregisterNode <- registerClass valueNode
-  pure (unregisterNode >> unregisterBox)
+  unregisterFailRef <- registerClass failRef
+  unregisterFailNode <- registerClass failNode
+  pure (unregisterFailNode >> unregisterFailRef >> unregisterNode >> unregisterBox)
 
 $(exportExtension "godot_haskell_entry" 'setup)

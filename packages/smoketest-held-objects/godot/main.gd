@@ -22,6 +22,16 @@ func _ready() -> void:
 	second.keep(first)
 	if first.kept() != second or second.kept() != first:
 		problems.append("the boxes did not keep each other")
+	# A class which cannot make its state gives null, and leaves no object behind.
+	var before = Performance.get_monitor(Performance.OBJECT_COUNT)
+	for i in 3:
+		var failed_ref = FailRef.new()
+		var failed_node = FailNode.new()
+		if failed_ref != null or failed_node != null:
+			problems.append("an object was made without its state")
+	var after = Performance.get_monitor(Performance.OBJECT_COUNT)
+	if after != before:
+		problems.append("%s objects were left behind" % [after - before])
 	# An object which Haskell returns, or which the script gave it and it gave up,
 	# is freed as soon as the script drops it, without a collection by GHC.
 	var made = weakref($Node.make_ref())

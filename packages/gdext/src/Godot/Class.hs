@@ -77,6 +77,7 @@ module Godot.Class
   )
 where
 
+import Control.Exception (onException)
 import Control.Monad (forM, forM_, unless)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (nub)
@@ -209,7 +210,9 @@ registerClass (ClassSpec this life implementations ownMethods ownSignals) = with
       pointer <- classdbConstructObject2 api base
       releasePendingValues ctx
       object <- requireObject ("new " ++ engineClass) (borrowedObject pointer)
-      parts <- partsOf pointer
+      -- Nothing else frees the object if its state cannot be made, as the engine
+      -- does not know it.
+      parts <- partsOf pointer `onException` objectDestroy api pointer
       stable <- newStablePtr parts
       objectSetInstance api pointer name (castStablePtrToPtr stable)
       insertObject registry pointer parts
