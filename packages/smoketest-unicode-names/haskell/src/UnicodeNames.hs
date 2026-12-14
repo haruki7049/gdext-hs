@@ -43,6 +43,10 @@ unicodeNames =
       virtuals = [virtual nodeVirtualReady ready],
       methods =
         [ method "received" (returns string) (fmap (intercalate "|" . received) . getState),
+          -- Text with a NUL in the middle, which a String of the engine cannot hold
+          method "make_nul" (returns string) (\_ -> pure "a\0b"),
+          -- The code points of the text which Haskell got
+          method "codes" (arg "text" string $ returns string) (\_ text -> pure (show (map fromEnum text))),
           -- Asks for the same new names from several threads at once, and counts
           -- the names for which a thread got another pointer than the one which
           -- stays cached
