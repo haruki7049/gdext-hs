@@ -16,6 +16,12 @@ func _ready() -> void:
 	var kept = holder.kept()
 	if not (kept is Callable and kept.call() == 2):
 		problems.append("the kept lambda returned %s" % [kept])
+	var adder = holder.make_adder()
+	if adder.get_argument_count() != 2 or adder.call(2, 3) != 5:
+		problems.append("the adder has %s arguments" % [adder.get_argument_count()])
+	var bound = adder.bind(10)
+	if bound.get_argument_count() != 1 or bound.call(5) != 15:
+		problems.append("the bound adder has %s arguments" % [bound.get_argument_count()])
 	if problems.is_empty():
 		print("[SMOKE] PASS")
 	else:

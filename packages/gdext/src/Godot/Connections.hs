@@ -15,6 +15,7 @@ module Godot.Connections
     isClosing,
     callbacks,
     Callbacks (..),
+    ArgumentCountCallback,
   )
 where
 
@@ -34,7 +35,9 @@ data Entry = Entry
     -- | Runs once the engine has given up the callable
     entryReleased :: IO (),
     -- | Whether the callable can still be called
-    entryValid :: IO Bool
+    entryValid :: IO Bool,
+    -- | The number of arguments which the callable takes
+    entryArguments :: Int
   }
 
 type CallCallback = Ptr () -> Ptr (Ptr ()) -> Word -> Ptr () -> Ptr () -> IO ()
@@ -43,11 +46,16 @@ type FreeCallback = Ptr () -> IO ()
 
 type ValidCallback = Ptr () -> IO Word8
 
+-- | Takes the data of the callable and the place to say whether the count is
+-- known, and gives the count.
+type ArgumentCountCallback = Ptr () -> Ptr Word8 -> IO Int
+
 -- | The functions which the engine calls for a custom callable
 data Callbacks = Callbacks
   { onCall :: FunPtr CallCallback,
     onFree :: FunPtr FreeCallback,
-    onValid :: FunPtr ValidCallback
+    onValid :: FunPtr ValidCallback,
+    onArgumentCount :: FunPtr ArgumentCountCallback
   }
 
 data Connections = Connections

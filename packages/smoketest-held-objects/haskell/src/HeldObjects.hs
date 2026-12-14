@@ -7,6 +7,9 @@ module HeldObjects (valueBox, valueNode, failRef, failNode) where
 
 import Godot.Class
 import Godot.ClassTags (nodeClass, refCountedClass)
+import Godot.ClassTypes (RefCounted)
+import Godot.Classes.R (newRefCounted)
+import Godot.Core (releaseObject)
 import Godot.Member
 import Godot.ValueType
 import Godot.Variant (Variant (..))
@@ -37,7 +40,13 @@ valueNode =
     { thisClass = extensionClass "ValueNode" nodeClass id,
       lifecycle = AtCreation (\_ -> pure (Kept VariantNil)),
       virtuals = [],
-      methods = keeping,
+      methods =
+        keeping
+          ++ [ -- An object which only the script refers to once it has it
+               method "make_ref" (returns (newObject :: Type (Maybe RefCounted))) (\_ -> Just <$> newRefCounted),
+               -- Gives up the reference which Haskell holds to the argument at once
+               method "let_go" (arg "ref" (object :: Type (Maybe RefCounted)) noMore) (\_ -> mapM_ releaseObject)
+             ],
       signals = []
     }
 

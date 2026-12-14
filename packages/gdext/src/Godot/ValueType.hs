@@ -61,6 +61,7 @@ module Godot.ValueType
 
     -- * Objects
     object,
+    newObject,
   )
 where
 
@@ -90,7 +91,8 @@ refine accept back base =
       typeEncode = typeEncode base . back,
       typeRead = \arguments index -> (>>= accept) <$> typeRead base arguments index,
       typeWrite = \result -> typeWrite base result . back,
-      typeZero = typeZero base
+      typeZero = typeZero base,
+      typeReleased = typeReleased base . back
     }
 
 plain :: CInt -> Info
@@ -112,7 +114,8 @@ storable number encode decode =
       typeEncode = encode,
       typeRead = \arguments index -> liftIO (Just <$> S.argumentStorable arguments index),
       typeWrite = \result -> liftIO . S.returnStorable result,
-      typeZero = S.defaultStorable (Proxy :: Proxy a)
+      typeZero = S.defaultStorable (Proxy :: Proxy a),
+      typeReleased = const (pure ())
     }
 
 -- | A type whose values the engine builds and destroys
@@ -130,7 +133,8 @@ built number encode decode reading writing =
       typeEncode = encode,
       typeRead = \arguments index -> withContext $ \ctx -> Just <$> reading ctx arguments index,
       typeWrite = \result value -> withContext $ \ctx -> writing ctx result value,
-      typeZero = S.noDefault
+      typeZero = S.noDefault,
+      typeReleased = const (pure ())
     }
 
 opaque :: (Opaque a) => CInt -> (a -> Variant) -> (Variant -> Maybe a) -> Type a
@@ -147,7 +151,8 @@ bool =
       typeEncode = VariantBool,
       typeRead = \arguments index -> liftIO (Just <$> S.argumentBool arguments index),
       typeWrite = \result -> liftIO . S.returnBool result,
-      typeZero = \result -> S.returnStorable result (fromBool False :: Word8)
+      typeZero = \result -> S.returnStorable result (fromBool False :: Word8),
+      typeReleased = const (pure ())
     }
 
 int :: Type Int64
@@ -363,7 +368,8 @@ object =
         if "RefCounted" `elem` chain
           then S.returnReference ctx result value
           else S.returnObject result value,
-      typeZero = (`S.returnStorable` nullPtr')
+      typeZero = (`S.returnStorable` nullPtr'),
+      typeReleased = const (pure ())
     }
   where
     chain = classChain (Proxy :: Proxy c)
@@ -378,6 +384,17 @@ object =
     accept :: Maybe Object -> GodotM (Maybe (Maybe (Obj c)))
     accept Nothing = pure (Just Nothing)
     accept (Just found) = fmap Just <$> castTo (unsafeEngineClass name) found
+
+-- | Like 'object', for the result of a method or a function which returns an
+-- object which Haskell has just made, such as with 'newRefCounted'. Once the
+-- engine has taken its own reference to it, Haskell gives up its own at once,
+-- instead of when GHC next collects it and the engine next calls into Haskell.
+-- So the object is freed as soon as the script lets go of it.
+--
+-- The result must not be used afterwards, so do not return an object which the
+-- state of the instance or anything else still refers to.
+newObject :: forall c. (ObjectClass c) => Type (Maybe (Obj c))
+newObject = object {typeReleased = maybe (pure ()) releaseObject}
 
 -- | The types which have one 'Type', for "Godot.Member.TH", which finds the types
 -- of a function this way. A type of your own needs an instance:

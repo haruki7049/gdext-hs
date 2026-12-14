@@ -13,3 +13,4 @@ packages:
   ./packages/smoketest-inheritance/haskell
   ./packages/smoketest-script-callables/haskell
   ./packages/smoketest-held-objects/haskell
+  ./packages/smoketest-early-init/haskell
