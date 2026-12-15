@@ -33,12 +33,9 @@ Reasons of the failures:
 | [`packages/gdext`](packages/gdext/README.md) | The library: bindings to the engine, registration of classes, loading of the extension |
 | `packages/gdext-codegen` | The generator of the bindings, run by the build of `gdext` |
 | `packages/gdext-tests` | Tests of `gdext` |
-| [`packages/hswlroots`](packages/hswlroots/README.md) | Bindings to wlroots, used by the compositor example |
-| `packages/hswlroots-tests` | Tests of `hswlroots` |
 | [`packages/example-echo-hello`](packages/example-echo-hello/README.md) | A node which says hello and echoes; the one to start from |
 | [`packages/example-tetris`](packages/example-tetris/README.md) | Tetris as a node |
 | [`packages/example-vr-sandbox`](packages/example-vr-sandbox/README.md) | A sandbox for VR with OpenXR |
-| [`packages/example-gdcompositor`](packages/example-gdcompositor/README.md) | A Wayland compositor inside a Godot node (Linux only) |
 | `packages/smoketest-signal-arguments` | A smoke test, run by `nix flake check`: Haskell functions connected to the signals of an extension class get arguments which the engine converts |
 | `packages/smoketest-unicode-names` | A smoke test, run by `nix flake check`: an extension class whose method, property, signal and argument are named in Japanese |
 | `packages/smoketest-inheritance` | A smoke test, run by `nix flake check`: extension classes which are derived from other extension classes |
@@ -52,7 +49,7 @@ Enter the development shell with `nix develop` (or direnv) at the root of the
 repository. It provides Godot 4.5 and the other tools of the project.
 
 Without the development shell, use Cabal 3.14 or later (below 3.19): `gdext`
-and `hswlroots` use `build-type: Hooks`, whose setup depends on `Cabal` and
+uses `build-type: Hooks`, whose setup depends on `Cabal` and
 `Cabal-hooks` in that range. The test suites of `gdext-tests`, `example-tetris`
 and `example-vr-sandbox` find their specs with `hspec-discover`, which GHC runs
 as a program, so put the `hspec-discover` executable in `PATH` (for example with

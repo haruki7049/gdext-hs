@@ -96,7 +96,7 @@ ready node = do
 ```
 
 - `liftIO` runs other `IO` actions. Functions which work in any `MonadIO`, such
-  as those of `UnliftIO.IORef` and of `hswlroots`, need no `liftIO`.
+  as those of `UnliftIO.IORef`, need no `liftIO`.
 
 - `GodotM` is a `MonadUnliftIO`: `withRunInIO` gives `IO` callbacks, such as
   exception handlers, the means to call into the engine, and libraries written
