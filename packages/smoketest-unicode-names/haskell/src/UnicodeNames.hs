@@ -45,6 +45,8 @@ unicodeNames =
         [ method "received" (returns string) (fmap (intercalate "|" . received) . getState),
           -- Text with a NUL in the middle, which a String of the engine cannot hold
           method "make_nul" (returns string) (\_ -> pure "a\0b"),
+          -- Text with a lone surrogate, which cannot be encoded as UTF-8
+          method "make_lone" (returns string) (\_ -> pure "a\xD800z"),
           -- The code points of the text which Haskell got
           method "codes" (arg "text" string $ returns string) (\_ text -> pure (show (map fromEnum text))),
           -- Asks for the same new names from several threads at once, and counts
