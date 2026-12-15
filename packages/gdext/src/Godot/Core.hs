@@ -87,17 +87,19 @@ module Godot.Core
   )
 where
 
-import Control.Exception (Exception (..), bracket_, throwIO)
+import Control.Exception (Exception (..), IOException, bracket_, throwIO, try)
 import Control.Monad (forM_, when)
 import Control.Monad.IO.Unlift (MonadIO (..), MonadUnliftIO (..))
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
+import Data.List (foldl')
 import qualified Data.Map.Strict as Map
 import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
 import Foreign.C.Types (CInt)
 import Foreign.Marshal.Alloc (alloca, allocaBytes, free, mallocBytes)
-import Foreign.Marshal.Array (withArrayLen)
+import Foreign.Marshal.Array (peekArray, withArrayLen)
 import Foreign.Marshal.Utils (fromBool, toBool, with)
 import Foreign.Ptr (Ptr, castPtr, nullFunPtr, nullPtr)
 import Foreign.Storable (Storable (..))
@@ -442,7 +444,46 @@ peekString ctx string = do
   bytes <- stringToUtf8Chars (interface ctx) string nullPtr 0
   allocaBytes (fromIntegral bytes) $ \buffer -> do
     _ <- stringToUtf8Chars (interface ctx) string buffer bytes
-    GHC.peekCStringLen utf8 (buffer, fromIntegral bytes)
+    strict <- try (GHC.peekCStringLen utf8 (buffer, fromIntegral bytes))
+    case strict of
+      Right text -> pure text
+      -- A string of the engine can hold what UTF-8 does not allow, for example a
+      -- lone surrogate from @get_string_from_utf16@. Do not fail the call for it.
+      Left (_ :: IOException) -> decodeLenient <$> peekArray (fromIntegral bytes) (castPtr buffer)
+
+-- | Decodes UTF-8, with U+FFFD for each sequence which is not valid: a lone
+-- surrogate, a code point past U+10FFFF, an overlong form, a lead byte without
+-- its continuation bytes, and a stray continuation byte.
+decodeLenient :: [Word8] -> String
+decodeLenient [] = []
+decodeLenient (lead : rest)
+  | lead < 0x80 = toEnum (fromIntegral lead) : decodeLenient rest
+  | Just (count, least) <- sequenceOf lead =
+      let (continuation, after) = splitAt count rest
+          bits = fromIntegral lead .&. (0x7F `shiftR` (count + 1)) :: Int
+          point = foldl' (\acc byte -> acc `shiftL` 6 .|. (fromIntegral byte .&. 0x3F)) bits continuation
+          valid =
+            length continuation == count
+              && all isContinuation continuation
+              && lead <= 0xF4
+              && point >= least
+              && point <= 0x10FFFF
+              && not (point >= 0xD800 && point <= 0xDFFF)
+       in if valid
+            then toEnum point : decodeLenient after
+            else '\xFFFD' : decodeLenient (drop (length (takeWhile isContinuation (take count rest))) rest)
+  | otherwise = '\xFFFD' : decodeLenient rest
+  where
+    isContinuation byte = byte .&. 0xC0 == 0x80
+    -- The number of continuation bytes after a lead byte, and the least code
+    -- point which needs that many.
+    sequenceOf byte
+      | byte >= 0xC0 && byte <= 0xDF = Just (1, 0x80)
+      | byte >= 0xE0 && byte <= 0xEF = Just (2, 0x800)
+      | byte >= 0xF0 && byte <= 0xF7 = Just (3, 0x10000)
+      | byte >= 0xF8 && byte <= 0xFB = Just (4, 0x200000)
+      | byte >= 0xFC && byte <= 0xFD = Just (5, 0x4000000)
+      | otherwise = Nothing
 
 -- | A temporary value of a type which has a constructor from @String@, namely
 -- @StringName@ and @NodePath@.

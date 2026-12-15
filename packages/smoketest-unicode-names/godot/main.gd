@@ -42,6 +42,12 @@ func _ready() -> void:
 	var codes = node.codes("a" + char(0) + "b")
 	if codes != "[97,65533,98]":
 		problems.append("Haskell got the code points %s" % [codes])
+	# A lone surrogate in a string of the engine does not make the call fail: it
+	# reaches Haskell as U+FFFD.
+	var unpaired = PackedByteArray([0x61, 0x00, 0x00, 0xD8]).get_string_from_utf16()
+	var unpaired_codes = node.codes(unpaired)
+	if unpaired_codes != "[97,65533]":
+		problems.append("Haskell got the code points %s of a lone surrogate" % [unpaired_codes])
 	# The same new names from several threads at once give one pointer each.
 	var split = node.race_names()
 	if split != 0:
