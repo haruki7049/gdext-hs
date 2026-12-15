@@ -73,7 +73,7 @@ module Godot.Support
   )
 where
 
-import Control.Exception (bracket_)
+import Control.Exception (bracket_, onException)
 import Data.Int (Int64)
 import Data.Proxy (Proxy (..))
 import Data.Word (Word8)
@@ -256,7 +256,8 @@ constructedOpaque :: forall a. (Opaque a) => Context -> Invocation -> IO a
 constructedOpaque ctx invoke = do
   let variantType = opaqueType (Proxy :: Proxy a)
   value <- mallocBytes (opaqueSize (Proxy :: Proxy a))
-  invoke value
+  -- The value is not made when the invocation throws, so only its memory is freed.
+  invoke value `onException` free value
   opaqueFromHandle
     <$> newHandle (handles ctx) value (destroy ctx variantType value >> free value)
 
