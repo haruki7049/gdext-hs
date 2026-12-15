@@ -36,6 +36,8 @@ struct hs_gd_released {
 struct hs_gd_queue {
   struct hs_gd_released *first;
   int open;
+  /* The finalizers which have begun and not yet finished. */
+  int running;
 };
 
 /* The queue is never freed: the finalizers of handles may run after the store is
@@ -63,15 +65,22 @@ struct hs_gd_released *hs_gd_released_new(struct hs_gd_queue *queue, intptr_t ke
 void hs_gd_handle_finalizer(struct hs_gd_released *released, void *value) {
   (void)value;
   struct hs_gd_queue *queue = released->queue;
-  if (!__atomic_load_n(&queue->open, __ATOMIC_ACQUIRE)) {
+  /* Closing the queue waits for the finalizers which are running, so one which
+   * sees the queue open finishes queuing before the close drains it. The
+   * sequentially consistent operations order the increment before the read of
+   * `open`. */
+  __atomic_add_fetch(&queue->running, 1, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&queue->open, __ATOMIC_SEQ_CST)) {
+    struct hs_gd_released *first =
+        __atomic_load_n(&queue->first, __ATOMIC_RELAXED);
+    do {
+      released->next = first;
+    } while (!__atomic_compare_exchange_n(&queue->first, &first, released, 1,
+                                          __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+  } else {
     free(released);
-    return;
   }
-  struct hs_gd_released *first = __atomic_load_n(&queue->first, __ATOMIC_RELAXED);
-  do {
-    released->next = first;
-  } while (!__atomic_compare_exchange_n(&queue->first, &first, released, 1,
-                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+  __atomic_sub_fetch(&queue->running, 1, __ATOMIC_SEQ_CST);
 }
 
 /* The key of a queued value, or -1 when the queue is empty. Only one thread may
@@ -90,7 +99,10 @@ intptr_t hs_gd_queue_take(struct hs_gd_queue *queue) {
 
 /* Later finalizers queue nothing, and the queued values are dropped. */
 void hs_gd_queue_close(struct hs_gd_queue *queue) {
-  __atomic_store_n(&queue->open, 0, __ATOMIC_RELEASE);
+  __atomic_store_n(&queue->open, 0, __ATOMIC_SEQ_CST);
+  /* A finalizer does not wait for anything, so this ends at once. */
+  while (__atomic_load_n(&queue->running, __ATOMIC_SEQ_CST) > 0)
+    ;
   while (hs_gd_queue_take(queue) >= 0)
     ;
 }
