@@ -9,6 +9,7 @@ module Godot.Custom
   )
 where
 
+import Control.Exception (bracket)
 import Data.Proxy (Proxy (..))
 import Data.Word (Word64, Word8)
 import Foreign.C.Types (CInt)
@@ -101,13 +102,10 @@ newCustomCallable ctx (Callbacks call release valid count) key owner = do
   opaqueFromHandle <$> newHandle (handles ctx) value (destroy ctx variantType value >> free value)
 
 -- | Runs the action with such a callable, and gives up the value afterwards: the
--- engine keeps one of its own.
+-- engine keeps one of its own. The value is given up when the action throws too.
 withCallable :: Context -> Callbacks -> Int -> Word64 -> (Callable -> IO a) -> IO a
-withCallable ctx made key owner action = do
-  callable <- newCustomCallable ctx made key owner
-  result <- action callable
-  releaseOpaque ctx callable
-  pure result
+withCallable ctx made key owner =
+  bracket (newCustomCallable ctx made key owner) (releaseOpaque ctx)
 
 instanceId :: Context -> Obj c -> IO Word64
 instanceId ctx object = fromIntegral <$> runGodot ctx (objectGetInstanceId (asObject object))
