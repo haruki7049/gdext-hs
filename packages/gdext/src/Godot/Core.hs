@@ -273,7 +273,7 @@ stringName ctx text = do
     Just name -> pure name
     Nothing -> do
       name <- mallocBytes pointerSizedBuiltin
-      GHC.withCString utf8 (withoutNul text) (stringNameNewWithUtf8Chars (interface ctx) name)
+      GHC.withCString utf8 (engineText text) (stringNameNewWithUtf8Chars (interface ctx) name)
       -- Another thread may have cached the name since the lookup. Keep that one,
       -- so that every thread gets the same pointer, and free this one.
       kept <- atomicModifyIORef' (names ctx) $ \m -> case Map.lookup text m of
@@ -425,17 +425,19 @@ construct ctx variantType index destination arguments = do
   constructor <- variantGetPtrConstructor (interface ctx) variantType (fromIntegral index)
   withArrayLen arguments $ \_ array -> callConstructor constructor destination array
 
--- | The text with each NUL replaced by U+FFFD, as the engine does where it
--- converts text with a NUL. Its functions which make a @String@ end the text at
--- the first NUL, so a NUL would silently cut the rest.
-withoutNul :: String -> String
-withoutNul = map (\c -> if c == '\0' then '\xFFFD' else c)
+-- | The text which the engine can take: each NUL and each lone surrogate is
+-- replaced by U+FFFD, as the engine does where it converts text. Its functions
+-- which make a @String@ end the text at the first NUL, so a NUL would silently
+-- cut the rest, and a lone surrogate cannot be encoded as UTF-8, so it would
+-- make the call fail.
+engineText :: String -> String
+engineText = map (\c -> if c == '\0' || (c >= '\xD800' && c <= '\xDFFF') then '\xFFFD' else c)
 
 withString :: Context -> String -> (Ptr () -> IO r) -> IO r
 withString ctx text action =
   allocaBytes pointerSizedBuiltin $ \string ->
     bracket_
-      (GHC.withCString utf8 (withoutNul text) (stringNewWithUtf8Chars (interface ctx) string))
+      (GHC.withCString utf8 (engineText text) (stringNewWithUtf8Chars (interface ctx) string))
       (destroy ctx typeString string)
       (action string)
 

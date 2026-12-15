@@ -39,6 +39,10 @@ func _ready() -> void:
 	var made = node.make_nul()
 	if made.length() != 3 or made[0] != "a" or made[1] != char(0xFFFD) or made[2] != "b":
 		problems.append("make_nul gave %s" % [made.to_utf32_buffer()])
+	# A lone surrogate does not make the call fail: it becomes U+FFFD too.
+	var lone = node.make_lone()
+	if lone.length() != 3 or lone[0] != "a" or lone[1] != char(0xFFFD) or lone[2] != "z":
+		problems.append("make_lone gave %s" % [lone.to_utf32_buffer()])
 	var codes = node.codes("a" + char(0) + "b")
 	if codes != "[97,65533,98]":
 		problems.append("Haskell got the code points %s" % [codes])
