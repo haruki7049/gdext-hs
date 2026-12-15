@@ -39,37 +39,10 @@
             pkgs.godotPackages_4_5.godot # Godot
             pkgs.nil # Nix LSP
             pkgs.just # Just task runner
-          ]
-          ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-            pkgs.pkg-config # Finds the C libraries behind hswlroots
-            pkgs.wayland-scanner # Generates the header of xdg_shell at build time
           ];
-
-          # C libraries of hswlroots, and of the images which example-gdcompositor makes
-          # with Vulkan
-          buildInputs = lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-            pkgs.wlroots
-            pkgs.wayland
-            pkgs.wayland-protocols # The XML of xdg_shell
-            pkgs.libxkbcommon
-            pkgs.pixman
-            pkgs.vulkan-headers
-            pkgs.vulkan-loader
-          ];
-
-          # Gives a package the C libraries and tools of hswlroots
-          withCLibraries =
-            drv:
-            drv.overrideAttrs (old: {
-              nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ nativeBuildInputs;
-              buildInputs = (old.buildInputs or [ ]) ++ buildInputs;
-            });
 
           # The packages which are buildable on Linux only
           linuxOnly = [
-            "hswlroots"
-            "hswlroots-tests"
-            "gdcompositor"
             "vr-sandbox"
           ];
 
@@ -119,8 +92,6 @@
           hlsCheck =
             pkgs.runCommandCC "default-hls"
               {
-                # The C libraries are among the buildInputs, and the compiler of
-                # runCommandCC is what finds their headers.
                 inherit (config.haskellProjects.default.outputs.devShell) nativeBuildInputs buildInputs;
                 # The sandbox has no network, and the development shell has every
                 # dependency.
@@ -142,7 +113,7 @@
                   smoketest-script-callables/haskell \
                   smoketest-held-objects/haskell \
                   smoketest-early-init/haskell \
-                  ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "hswlroots hswlroots-tests example-gdcompositor/haskell example-vr-sandbox/haskell"} \
+                  ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "example-vr-sandbox/haskell"} \
                   >>cabal.project
                 # The test suites of the examples are in the packages of the examples.
                 printf 'tests: True\n' >>cabal.project
@@ -156,7 +127,7 @@
                   packages/smoketest-script-callables/haskell/src \
                   packages/smoketest-held-objects/haskell/src \
                   packages/smoketest-early-init/haskell/src \
-                  ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/hswlroots/src packages/hswlroots-tests/test packages/example-gdcompositor/haskell/src packages/example-gdcompositor/haskell/test packages/example-vr-sandbox/haskell/src packages/example-vr-sandbox/haskell/test"} \
+                  ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/example-vr-sandbox/haskell/src packages/example-vr-sandbox/haskell/test"} \
                   -name '*.hs')
 
                 # HLS runs cabal through a script which it writes to its cache, and
@@ -286,13 +257,6 @@
                 });
             };
 
-            # The C libraries and tools which hswlroots, its tests and gdcompositor need
-            # at build time.
-            settings.hswlroots.custom = withCLibraries;
-            settings.hswlroots-tests.custom = withCLibraries;
-            # gdcompositor makes images with Vulkan.
-            settings.gdcompositor.custom = withCLibraries;
-
             devShell = {
               enable = true;
               hoogle = true;
@@ -307,7 +271,7 @@
               };
 
               mkShellArgs = {
-                inherit nativeBuildInputs buildInputs;
+                inherit nativeBuildInputs;
               };
             };
           };

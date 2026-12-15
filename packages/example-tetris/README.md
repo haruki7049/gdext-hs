@@ -59,8 +59,8 @@ stick resting at the edge does not flicker. Pushing the stick up does nothing.
 - T-spin detection and its bonus score.
 - Combo and back-to-back bonuses.
 - An animation for clearing lines: cleared rows disappear at once.
-- `just dist`, a distributable build (`example-echo-hello`, `example-vr-sandbox`
-  and `example-gdcompositor` have one).
+- `just dist`, a distributable build (`example-echo-hello` and
+  `example-vr-sandbox` have one).
 
 ## Development
 

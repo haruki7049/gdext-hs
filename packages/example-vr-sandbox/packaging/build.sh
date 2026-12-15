@@ -10,8 +10,7 @@ project=$work/packages/example-vr-sandbox
 bin=$project/godot/bin/linux
 
 # cabal solves the dependencies of every package of the project, whatever it is
-# asked to build, so the project of the copy lists only what the game needs. The
-# others (hswlroots and gdcompositor) need libraries which this image does not have.
+# asked to build, so the project of the copy lists only what the game needs.
 cat >"$work/cabal.project" <<'PROJECT'
 packages:
   ./packages/gdext
