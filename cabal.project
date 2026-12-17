@@ -12,3 +12,4 @@ packages:
   ./packages/smoketest-held-objects/haskell
   ./packages/smoketest-early-init/haskell
   ./packages/smoketest-rts-args/haskell
+  ./packages/smoketest-rts-default/haskell

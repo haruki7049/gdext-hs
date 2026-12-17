@@ -42,16 +42,15 @@ import Control.Exception (finally)
 import Control.Monad (forM_, join, unless, when)
 import Data.Char (isAscii)
 import Data.IORef (newIORef, readIORef, writeIORef)
-import Data.List (intercalate, isPrefixOf)
 import Data.Word (Word8)
 import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, Ptr)
 import Godot.Core
+import Godot.Extension.Internal
 import Godot.Guard
 import Godot.Interface
 import Language.Haskell.TH
-import Language.Haskell.TH.Syntax (ForeignSrcLang (LangC), addDependentFile, addForeignSource)
-import Numeric (showOct)
+import Language.Haskell.TH.Syntax (ForeignSrcLang (LangC), addForeignSource)
 
 -- | Called once the node classes are available, with the version string of the
 -- running engine. It registers the classes of the extension and returns the
@@ -132,23 +131,6 @@ initializeExtensionWith early setup getProcAddress libraryPtr initialization =
 exportExtension :: String -> Name -> Q [Dec]
 exportExtension = exportExtensionWith defaultExportOptions
 
--- | What the C code which starts the Haskell runtime is built with.
-newtype ExportOptions = ExportOptions
-  { -- | The arguments for the GHC runtime system, as they would follow @+RTS@
-    -- on a command line, such as @["-N4", "--nonmoving-gc", "-T"]@. They are
-    -- fixed when the extension is built. Each one has to be ASCII.
-    --
-    -- The runtime exits during initialization when it does not accept one, and
-    -- that takes the whole Godot process down: nothing here checks them. Flags
-    -- which need a special build, such as @-p@, still need it.
-    rtsArgs :: [String]
-  }
-  deriving (Eq, Show)
-
--- | The options of 'exportExtension': @rtsArgs = ["-N"]@.
-defaultExportOptions :: ExportOptions
-defaultExportOptions = ExportOptions {rtsArgs = ["-N"]}
-
 -- | Like 'exportExtension', with 'ExportOptions'.
 --
 -- > $(exportExtensionWith defaultExportOptions {rtsArgs = ["-N4", "-T"]} "my_extension_entry" 'setup)
@@ -187,53 +169,3 @@ exportWith options entrySymbol initializer = do
       ValD (VarP name) (NormalB body) [],
       ForeignD (ExportF CCall haskellEntry name signature)
     ]
-
--- | The name under which the Haskell side is visible to the C stub.
-haskellEntry :: String
-haskellEntry = "hs_gd_entry"
-
--- | The C source which starts and stops the runtime, with a placeholder for the
--- entry symbol of the extension and one for 'haskellEntry'. It is read when this
--- module is compiled: the extension which is the user of this package has no
--- such file in its own directory.
-entryTemplate :: String
-entryTemplate =
-  $( do
-       let path = "cbits/entry.c.in"
-       addDependentFile path
-       contents <- runIO (readFile path)
-       litE (stringL contents)
-   )
-
--- | The runtime is started by the first call of the entry point rather than when
--- the library is loaded: by then every @foreign export@ has been registered.
-entryStub :: ExportOptions -> String -> String
-entryStub options entrySymbol =
-  substitute
-    [ ("@ENTRY_SYMBOL@", entrySymbol),
-      ("@HASKELL_ENTRY@", haskellEntry),
-      ("@RTS_ARGV@", intercalate ", " (map cString argv))
-    ]
-    entryTemplate
-  where
-    argv = "gdextension" : if null (rtsArgs options) then [] else "+RTS" : rtsArgs options
-
--- | A C string literal for an ASCII string.
-cString :: String -> String
-cString text = "\"" ++ concatMap escape text ++ "\""
-  where
-    escape c
-      | c `elem` "\\\"?" = ['\\', c]
-      | c >= ' ' && c <= '~' = [c]
-      | otherwise = '\\' : pad (showOct (fromEnum c) "")
-    pad digits = replicate (3 - length digits) '0' ++ digits
-
--- | Replaces each placeholder with its value, in one pass.
-substitute :: [(String, String)] -> String -> String
-substitute replacements = go
-  where
-    go [] = []
-    go text@(c : rest) =
-      case [(placeholder, value) | (placeholder, value) <- replacements, placeholder `isPrefixOf` text] of
-        (placeholder, value) : _ -> value ++ go (drop (length placeholder) text)
-        [] -> c : go rest

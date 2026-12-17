@@ -116,6 +116,7 @@
                   smoketest-held-objects/haskell \
                   smoketest-early-init/haskell \
                   smoketest-rts-args/haskell \
+                  smoketest-rts-default/haskell \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "example-vr-sandbox/haskell"} \
                   >>cabal.project
                 # The test suites of the examples are in the packages of the examples.
@@ -131,6 +132,7 @@
                   packages/smoketest-held-objects/haskell/src \
                   packages/smoketest-early-init/haskell/src \
                   packages/smoketest-rts-args/haskell/src \
+                  packages/smoketest-rts-default/haskell/src \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/example-vr-sandbox/haskell/src packages/example-vr-sandbox/haskell/test"} \
                   -name '*.hs')
 
@@ -227,6 +229,13 @@
                 library = "libsmoketest-rts-args-plugin.so";
                 gdextension = "rts-args.gdextension";
                 environment = "GHCRTS=\"-N3 -A8m\"";
+              };
+              smoke-rts-default = smokeCheck {
+                name = "rts-default";
+                directory = "smoketest-rts-default";
+                package = self'.packages.smoketest-rts-default;
+                library = "libsmoketest-rts-default-plugin.so";
+                gdextension = "rts-default.gdextension";
               };
             };
 
