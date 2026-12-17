@@ -121,8 +121,8 @@ package unliftio-core
   shared: True
 ```
 
-Not everything is covered. The check runs on Linux only, and the Cabal steps
-are not run by any check.
+Not everything is checked. The check runs on Linux only, and whether a build for
+profiling works on macOS has not been checked. No check runs the Cabal steps.
 
 ## License
 
