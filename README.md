@@ -85,7 +85,9 @@ argument `-p` when the extension is built:
 $(exportExtensionWith defaultExportOptions {rtsArgs = ["-N", "-p"]} "my_extension_entry" 'setup)
 ```
 
-The runtime exits on `-p` when the extension is not built for profiling.
+When the extension is not built for profiling, the runtime exits on `-p` with
+the message `the flag -p requires the program to be built with -prof`, and takes
+Godot down with it.
 
 The extension is a shared library, so it needs the profiling libraries of the
 dynamic way (`p_dyn`) of the extension and of every package it depends on,
@@ -102,10 +104,11 @@ and the check `smoke-profiling` runs it: for `unliftio-core` and `gdext`,
 into it, and a `preFixup` which replaces the directory of the build in its
 RPATH with the one of its library.
 
-With Cabal, put this in `cabal.project.local`, with a package stanza for the
-extension like the one for `gdext`. The constraint makes Cabal build
-`unliftio-core` from source, as the copy which the development shell provides
-has no `p_dyn` libraries:
+With Cabal, put this in `cabal.project.local`, with the name of the package of
+your extension in the last stanza. `profiling: True` on that package also links
+the profiling runtime system into the extension. The constraint makes Cabal
+build `unliftio-core` from source, as the copy which the development shell
+provides has no `p_dyn` libraries:
 
 ```
 constraints: any.unliftio-core source
@@ -116,6 +119,11 @@ package gdext
   shared: True
 
 package unliftio-core
+  profiling: True
+  profiling-shared: True
+  shared: True
+
+package my-extension
   profiling: True
   profiling-shared: True
   shared: True
