@@ -21,7 +21,8 @@
 --
 -- The arguments of the GHC runtime system are @-N@ unless 'exportExtensionWith'
 -- is given others. The runtime also reads the environment variable @GHCRTS@, but
--- the arguments which are fixed at build time win over it: to choose an option
+-- every option of the runtime is enabled, and the arguments which are fixed at
+-- build time win over it: to choose an option
 -- such as @-N@ at run time, leave it out of 'rtsArgs'.
 module Godot.Extension
   ( Setup,
