@@ -12,7 +12,7 @@ __attribute__((destructor)) static void stop_runtime(void) {
 __attribute__((visibility("default"))) HsWord8
 @ENTRY_SYMBOL@(void *p_get_proc_address, void *p_library,
     void *r_initialization) {
-  static char *argv[] = {"gdextension", "+RTS", "-N", 0}, **argv_ = argv;
+  static char *argv[] = {@RTS_ARGV@, 0}, **argv_ = argv;
   static int argc = sizeof(argv) / sizeof(argv[0]) - 1;
   if (!started) {
     hs_init(&argc, &argv_);
