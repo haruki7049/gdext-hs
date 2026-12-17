@@ -31,6 +31,7 @@ where
 import Control.Exception (finally)
 import Control.Monad (forM_, join, when)
 import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.List (isPrefixOf)
 import Data.Word (Word8)
 import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, Ptr)
@@ -38,7 +39,7 @@ import Godot.Core
 import Godot.Guard
 import Godot.Interface
 import Language.Haskell.TH
-import Language.Haskell.TH.Syntax (ForeignSrcLang (LangC), addForeignSource)
+import Language.Haskell.TH.Syntax (ForeignSrcLang (LangC), addDependentFile, addForeignSource)
 
 -- | Called once the node classes are available, with the version string of the
 -- running engine. It registers the classes of the extension and returns the
@@ -149,31 +150,31 @@ exportWith entrySymbol initializer = do
 haskellEntry :: String
 haskellEntry = "hs_gd_entry"
 
+-- | The C source which starts and stops the runtime, with a placeholder for the
+-- entry symbol of the extension and one for 'haskellEntry'. It is read when this
+-- module is compiled: the extension which is the user of this package has no
+-- such file in its own directory.
+entryTemplate :: String
+entryTemplate =
+  $( do
+       let path = "cbits/entry.c.in"
+       addDependentFile path
+       contents <- runIO (readFile path)
+       litE (stringL contents)
+   )
+
 -- | The runtime is started by the first call of the entry point rather than when
 -- the library is loaded: by then every @foreign export@ has been registered.
 entryStub :: String -> String
 entryStub entrySymbol =
-  unlines
-    [ "#include \"HsFFI.h\"",
-      "",
-      "extern HsWord8 " ++ haskellEntry ++ "(void *, void *, void *);",
-      "",
-      "static int started = 0;",
-      "",
-      "__attribute__((destructor)) static void stop_runtime(void) {",
-      "  if (started)",
-      "    hs_exit();",
-      "}",
-      "",
-      "__attribute__((visibility(\"default\"))) HsWord8",
-      entrySymbol ++ "(void *p_get_proc_address, void *p_library,",
-      "    void *r_initialization) {",
-      "  static char *argv[] = {\"gdextension\", \"+RTS\", \"-N\", 0}, **argv_ = argv;",
-      "  static int argc = sizeof(argv) / sizeof(argv[0]) - 1;",
-      "  if (!started) {",
-      "    hs_init(&argc, &argv_);",
-      "    started = 1;",
-      "  }",
-      "  return " ++ haskellEntry ++ "(p_get_proc_address, p_library, r_initialization);",
-      "}"
-    ]
+  substitute [("@ENTRY_SYMBOL@", entrySymbol), ("@HASKELL_ENTRY@", haskellEntry)] entryTemplate
+
+-- | Replaces each placeholder with its value, in one pass.
+substitute :: [(String, String)] -> String -> String
+substitute replacements = go
+  where
+    go [] = []
+    go text@(c : rest) =
+      case [(placeholder, value) | (placeholder, value) <- replacements, placeholder `isPrefixOf` text] of
+        (placeholder, value) : _ -> value ++ go (drop (length placeholder) text)
+        [] -> c : go rest

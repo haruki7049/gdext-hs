@@ -24,6 +24,7 @@ import Godot.Core
 import Godot.Guard (guarded)
 import Godot.Handle (newHandle)
 import Godot.Interface
+import Godot.Native (createCallable)
 
 type CallCallback = Ptr () -> Ptr (Ptr ()) -> Word -> Ptr () -> Ptr () -> IO ()
 
@@ -42,19 +43,6 @@ foreign import ccall "wrapper"
 
 foreign import ccall "wrapper"
   wrapArgumentCount :: ArgumentCountCallback -> IO (FunPtr ArgumentCountCallback)
-
-foreign import ccall unsafe "hs_gd_create_callable"
-  createCallable ::
-    FunPtr () ->
-    Ptr () ->
-    Ptr () ->
-    Ptr () ->
-    Word64 ->
-    FunPtr CallCallback ->
-    FunPtr ValidCallback ->
-    FunPtr FreeCallback ->
-    FunPtr ArgumentCountCallback ->
-    IO ()
 
 makeCallbacks :: Context -> IO Callbacks
 makeCallbacks ctx = callbacks (connections ctx) $ do

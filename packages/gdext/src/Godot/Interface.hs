@@ -41,30 +41,20 @@ import Data.Word (Word64, Word8)
 import Foreign.C.String (CString, peekCString, withCString)
 import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, Ptr, castFunPtr, nullFunPtr)
+import Godot.Native (cRegisterMainLoopCallbacks, cVersionString, fillInitialization)
 
 type GetProcAddress = FunPtr (CString -> IO (FunPtr ()))
 
 -- | @GDExtensionInitializeCallback@ and @GDExtensionDeinitializeCallback@
 type LevelCallback = Ptr () -> CInt -> IO ()
 
--- | Fills @GDExtensionInitialization@. It takes the struct, the minimum
--- initialization level and the two callbacks.
-foreign import ccall unsafe "hs_gd_fill_initialization"
-  fillInitialization :: Ptr () -> CInt -> FunPtr LevelCallback -> FunPtr LevelCallback -> IO ()
-
 -- | @GDExtensionMainLoopShutdownCallback@
 type MainLoopCallback = IO ()
-
-foreign import ccall unsafe "hs_gd_register_main_loop_callbacks"
-  cRegisterMainLoopCallbacks :: FunPtr () -> Ptr () -> FunPtr MainLoopCallback -> IO ()
 
 -- | Has the engine call the action when it starts to shut down, while it is still
 -- fully running. It takes @p_library@ of the entry point.
 registerShutdown :: Interface -> Ptr () -> FunPtr MainLoopCallback -> IO ()
 registerShutdown api = cRegisterMainLoopCallbacks (registerMainLoopCallbacks api)
-
-foreign import ccall unsafe "hs_gd_version_string"
-  cVersionString :: FunPtr () -> IO CString
 
 -- | The version of the engine which loaded the extension.
 versionString :: Interface -> IO String

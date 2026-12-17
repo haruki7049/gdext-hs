@@ -1,10 +1,16 @@
-cabal-version: 3.14
-name:          gdext
-version:       0.1.0.0
-license:       MIT
-author:        haruki7049
-maintainer:    tontonkirikiri@gmail.com
-build-type:    Hooks
+cabal-version:      3.14
+name:               gdext
+version:            0.1.0.0
+license:            MIT
+author:             haruki7049
+maintainer:         tontonkirikiri@gmail.com
+build-type:         Hooks
+
+-- The C template of the entry point, which Template Haskell reads, and the header
+-- of the structs which C and hsc2hs share.
+extra-source-files:
+  cbits/entry.c.in
+  cbits/gdext_queue.h
 
 custom-setup
   setup-depends:
@@ -28,16 +34,21 @@ library
   -- show them, whatever the project which builds gdext sets.
   ghc-options:      -haddock
   hs-source-dirs:   src
+  include-dirs:     cbits
   other-modules:
+    Godot.Atomic
     Godot.Call
     Godot.ClassRegistry
     Godot.Connections
     Godot.Custom
     Godot.Guard
     Godot.Member.Internal
+    Godot.Native
     Godot.Object.Internal
+    Godot.Queue
     Godot.Registration
     Godot.Signal.Internal
+    Godot.ThreadId
     Godot.ValueType.Internal
 
   exposed-modules:

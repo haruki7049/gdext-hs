@@ -1,5 +1,3 @@
-{-# LANGUAGE ForeignFunctionInterface #-}
-
 -- | Releases engine values once Haskell no longer refers to them.
 --
 -- Finalizers run on threads which must not call into the engine. So a
@@ -30,35 +28,12 @@ where
 import Control.Monad (when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import qualified Data.IntMap.Strict as IntMap
-import Foreign.C.Types (CIntPtr (..), CUIntPtr (..))
-import Foreign.ForeignPtr (FinalizerEnvPtr, ForeignPtr, finalizeForeignPtr, newForeignPtrEnv, withForeignPtr)
+import Foreign.C.Types (CUIntPtr)
+import Foreign.ForeignPtr (ForeignPtr, finalizeForeignPtr, newForeignPtrEnv, withForeignPtr)
 import Foreign.Ptr (Ptr, nullPtr)
+import Godot.Queue (Queue, closeQueue, handleFinalizer, newQueue, newReleased, takeQueued)
+import Godot.ThreadId (currentThread)
 import System.Mem (performMajorGC)
-
-foreign import ccall unsafe "hs_gd_thread_id"
-  currentThread :: IO CUIntPtr
-
--- | The values which Haskell no longer refers to, kept by C
-data Queue
-
--- | What the finalizer of one handle queues
-data Released
-
-foreign import ccall unsafe "hs_gd_queue_new"
-  newQueue :: IO (Ptr Queue)
-
-foreign import ccall unsafe "hs_gd_released_new"
-  newReleased :: Ptr Queue -> CIntPtr -> IO (Ptr Released)
-
-foreign import ccall unsafe "&hs_gd_handle_finalizer"
-  handleFinalizer :: FinalizerEnvPtr Released ()
-
--- | The key of a queued value, or -1 when there is none
-foreign import ccall unsafe "hs_gd_queue_take"
-  takeQueued :: Ptr Queue -> IO CIntPtr
-
-foreign import ccall unsafe "hs_gd_queue_close"
-  closeQueue :: Ptr Queue -> IO ()
 
 data HandleStore = HandleStore
   { -- | The OS thread which created the store.
