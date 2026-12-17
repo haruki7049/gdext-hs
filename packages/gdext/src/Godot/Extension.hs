@@ -20,10 +20,14 @@
 -- @.gdextension@ file. The library has to be linked with @-threaded@.
 --
 -- The arguments of the GHC runtime system are @-N@ unless 'exportExtensionWith'
--- is given others. The runtime also reads the environment variable @GHCRTS@, but
--- every option of the runtime is enabled, and the arguments which are fixed at
--- build time win over it: to choose an option
--- such as @-N@ at run time, leave it out of 'rtsArgs'.
+-- is given others.
+--
+-- The runtime also reads the environment variable @GHCRTS@. Every option of the
+-- runtime is enabled for it, such as those which write files (@-l@, @-S@) or
+-- change the heap, so whoever sets the environment of the Godot process can
+-- change how the runtime of every extension behaves. The arguments which are
+-- fixed at build time win over it: to choose an option such as @-N@ at run
+-- time, leave it out of 'rtsArgs'.
 module Godot.Extension
   ( Setup,
     Early,
@@ -160,6 +164,8 @@ exportWith :: ExportOptions -> String -> Q Exp -> Q [Dec]
 exportWith options entrySymbol initializer = do
   unless (all (all isAscii) (rtsArgs options)) $
     fail "Godot.Extension: the rtsArgs have to be ASCII"
+  when (any (`elem` ["", "+RTS", "-RTS", "--RTS"]) (rtsArgs options)) $
+    fail "Godot.Extension: the rtsArgs have to be neither empty nor one of +RTS, -RTS and --RTS"
   addForeignSource LangC (entryStub options entrySymbol)
   name <- newName "gdextensionInit"
   signature <- [t|GetProcAddress -> Ptr () -> Ptr () -> IO Word8|]

@@ -21,7 +21,9 @@ import Numeric (showOct)
 newtype ExportOptions = ExportOptions
   { -- | The arguments for the GHC runtime system, as they would follow @+RTS@
     -- on a command line, such as @["-N4", "--nonmoving-gc", "-T"]@. They are
-    -- fixed when the extension is built. Each one has to be ASCII.
+    -- fixed when the extension is built. Each one has to be ASCII, and none may be empty or one of @+RTS@, @-RTS@ and @--RTS@, which
+    -- mark the arguments of the runtime themselves; building the extension fails
+    -- otherwise.
     --
     -- The runtime exits during initialization when it does not accept one, and
     -- that takes the whole Godot process down: nothing here checks them. Flags
@@ -64,7 +66,8 @@ entryStub options entrySymbol =
   where
     argv = "gdextension" : if null (rtsArgs options) then [] else "+RTS" : rtsArgs options
 
--- | A C string literal for an ASCII string.
+-- | A C string literal for an ASCII string. A character beyond ASCII gives a
+-- wrong literal, so the caller has to reject it first, as the export functions of "Godot.Extension" do.
 cString :: String -> String
 cString text = "\"" ++ concatMap escape text ++ "\""
   where

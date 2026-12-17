@@ -5,6 +5,11 @@ extends Node
 # check which runs this scene sets GHCRTS="-N3 -A8m": -N3 is only in GHCRTS, so
 # it has to apply, while -A is in both, so the one of the build has to win. Run
 # the scene by hand with the same GHCRTS.
+#
+# The arguments given to the runtime on its command line win over GHCRTS (GHC
+# User's Guide, "Runtime system (RTS) options"), and the extension passes the ones
+# of its build that way. -A4m is 4 MiB, which is 1024 blocks of the 4 KiB which
+# the block allocator of the runtime uses.
 
 
 func _ready() -> void:
