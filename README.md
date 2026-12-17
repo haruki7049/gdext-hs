@@ -74,6 +74,56 @@ To write an extension of your own, read the README of
 [`gdext`](packages/gdext/README.md) and copy
 [`example-echo-hello`](packages/example-echo-hello/README.md).
 
+## Profiling
+
+An extension can be built for profiling, and then the runtime system writes a
+cost-centre profile, `gdextension.prof`, when Godot exits, in the directory of
+the project. Ask for it with the RTS
+argument `-p` when the extension is built:
+
+```haskell
+$(exportExtensionWith defaultExportOptions {rtsArgs = ["-N", "-p"]} "my_extension_entry" 'setup)
+```
+
+The runtime exits on `-p` when the extension is not built for profiling.
+
+The extension is a shared library, so it needs the profiling libraries of the
+dynamic way (`p_dyn`) of the extension and of every package it depends on,
+except the packages which GHC ships. The only dependency of `gdext` which GHC
+does not ship is `unliftio-core`. Build the packages which you profile and
+their dependencies this way, and leave the build tools, such as
+`gdext-codegen`, alone.
+
+With Nix, the `profiling` project of [`flake.nix`](flake.nix) is the recipe,
+and the check `smoke-profiling` runs it: for `unliftio-core` and `gdext`,
+`--enable-profiling-shared` with the profiling and shared libraries
+(`profilingShared`), and for the extension, the same, together with
+`enableExecutableProfiling = true`, which links the profiling runtime system
+into it, and a `preFixup` which replaces the directory of the build in its
+RPATH with the one of its library.
+
+With Cabal, put this in `cabal.project.local`, with a package stanza for the
+extension like the one for `gdext`. The constraint makes Cabal build
+`unliftio-core` from source, as the copy which the development shell provides
+has no `p_dyn` libraries:
+
+```
+constraints: any.unliftio-core source
+
+package gdext
+  profiling: True
+  profiling-shared: True
+  shared: True
+
+package unliftio-core
+  profiling: True
+  profiling-shared: True
+  shared: True
+```
+
+Not everything is covered. The check runs on Linux only, and the Cabal steps
+are not run by any check.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
