@@ -98,6 +98,7 @@ import Godot.Guard
 import Godot.Interface
 import Godot.Lifecycle
 import Godot.Member
+import Godot.Native (registerClassInC)
 import Godot.Object.Internal (Obj (..))
 import Godot.Registration
 import Godot.ValueType.Internal
@@ -110,21 +111,6 @@ type FreeInstance = Ptr () -> Ptr () -> IO ()
 type CallVirtual = Ptr () -> Ptr (Ptr ()) -> Ptr () -> IO ()
 
 type GetVirtual = Ptr () -> Ptr () -> Word32 -> IO (FunPtr CallVirtual)
-
--- | Fills @GDExtensionClassCreationInfo5@ and registers the class. It takes the
--- registration function of the interface, the library, the class name, the
--- parent class name and the callbacks. The struct is built in C, against the
--- generated header.
-foreign import ccall safe "hs_gd_register_class"
-  registerClassInC ::
-    FunPtr () ->
-    Ptr () ->
-    Ptr () ->
-    Ptr () ->
-    FunPtr CreateInstance ->
-    FunPtr FreeInstance ->
-    FunPtr GetVirtual ->
-    IO ()
 
 -- | A class of an extension. The virtual methods have to belong to the parent
 -- class or to one which it is derived from.

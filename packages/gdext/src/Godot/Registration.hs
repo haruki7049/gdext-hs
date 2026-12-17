@@ -11,8 +11,6 @@ where
 import Control.Monad (unless)
 import Data.Int (Int64)
 import Data.Maybe (fromMaybe, isJust)
-import Data.Word (Word32, Word8)
-import Foreign.C.Types (CInt (..))
 import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Marshal.Utils (fromBool)
 import Foreign.Ptr (FunPtr, Ptr, freeHaskellFunPtr, plusPtr)
@@ -22,6 +20,7 @@ import Godot.Guard
 import Godot.Interface
 import Godot.Lifecycle (Ref)
 import Godot.Member.Internal
+import Godot.Native (fillPropertyInfo, propertyInfoSize, registerMethodInC)
 import qualified Godot.Support as S
 import Godot.ValueType.Internal
 
@@ -34,25 +33,6 @@ foreign import ccall "wrapper"
 
 foreign import ccall "wrapper"
   wrapPtrCall :: PtrCall -> IO (FunPtr PtrCall)
-
-foreign import ccall unsafe "hs_gd_property_info_size"
-  propertyInfoSize :: CInt
-
-foreign import ccall unsafe "hs_gd_fill_property_info"
-  fillPropertyInfo :: Ptr () -> CInt -> Ptr () -> Ptr () -> Word32 -> Ptr () -> Word32 -> IO ()
-
-foreign import ccall safe "hs_gd_register_method"
-  registerMethodInC ::
-    FunPtr () ->
-    Ptr () ->
-    Ptr () ->
-    Ptr () ->
-    FunPtr Call ->
-    FunPtr PtrCall ->
-    Word8 ->
-    Ptr () ->
-    Word32 ->
-    IO ()
 
 -- | Runs the action with an array of @GDExtensionPropertyInfo@ for the names and
 -- the types, which lives until the action returns.

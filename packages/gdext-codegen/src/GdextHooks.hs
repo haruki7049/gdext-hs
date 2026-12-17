@@ -164,6 +164,9 @@ dump (version, hash, stagingDir, outDir, buildDir, cSourcePaths, modulePaths) = 
   -- Cabal only compares a C source with its object file, not with the headers it
   -- includes, so drop the objects to have them compiled against the new header.
   removeObjects buildDir cSourcePaths
+  -- Likewise for the modules which hsc2hs has made from the header, which Cabal
+  -- preprocesses again only when their sources change.
+  mapM_ (removeIfExists . (\path -> buildDir FP.</> path FP.<.> "hs")) modulePaths
   createDirectoryIfMissing True outDir
   mapM_ (\file -> copyFile (stagingDir FP.</> file) (outDir FP.</> file)) dumpedFiles
   writeFile (outDir FP.</> versionModule) $
@@ -176,6 +179,11 @@ dump (version, hash, stagingDir, outDir, buildDir, cSourcePaths, modulePaths) = 
       ]
   -- Only after the new files are in place, which the objects have to match.
   ObjectCache.switchObjects buildDir modulePaths hash
+
+removeIfExists :: FilePath -> IO ()
+removeIfExists path = do
+  exists <- doesFileExist path
+  when exists (removeFile path)
 
 -- | Recursively remove the object files built from the given C sources.
 removeObjects :: FilePath -> [FilePath] -> IO ()
