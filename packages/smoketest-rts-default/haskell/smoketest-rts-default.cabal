@@ -1,0 +1,36 @@
+cabal-version: 3.14
+name:          smoketest-rts-default
+version:       0.1.0.0
+synopsis:
+  Checks that an extension starts its runtime system with -N unless it says otherwise
+
+license:       MIT
+author:        haruki7049
+maintainer:    tontonkirikiri@gmail.com
+build-type:    Simple
+
+common warnings
+  ghc-options: -Wall
+
+foreign-library smoketest-rts-default-plugin
+  import:           warnings
+  type:             native-shared
+  hs-source-dirs:   plugin
+  default-language: Haskell2010
+  ghc-options:      -threaded
+  build-depends:
+    , base
+    , gdext
+    , smoketest-rts-default
+
+  other-modules:    Extension
+
+library
+  import:           warnings
+  hs-source-dirs:   src
+  exposed-modules:  RtsDefault
+  build-depends:
+    , base
+    , gdext
+
+  default-language: Haskell2010

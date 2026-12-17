@@ -1,0 +1,36 @@
+cabal-version: 3.14
+name:          smoketest-rts-args
+version:       0.1.0.0
+synopsis:
+  Checks that the RTS arguments of an extension come from its build and from GHCRTS
+
+license:       MIT
+author:        haruki7049
+maintainer:    tontonkirikiri@gmail.com
+build-type:    Simple
+
+common warnings
+  ghc-options: -Wall
+
+foreign-library smoketest-rts-args-plugin
+  import:           warnings
+  type:             native-shared
+  hs-source-dirs:   plugin
+  default-language: Haskell2010
+  ghc-options:      -threaded
+  build-depends:
+    , base
+    , gdext
+    , smoketest-rts-args
+
+  other-modules:    Extension
+
+library
+  import:           warnings
+  hs-source-dirs:   src
+  exposed-modules:  RtsArgs
+  build-depends:
+    , base
+    , gdext
+
+  default-language: Haskell2010

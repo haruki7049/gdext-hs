@@ -42,6 +42,8 @@ Reasons of the failures:
 | `packages/smoketest-script-callables` | A smoke test, run by `nix flake check`: an extension class which drops and keeps lambdas of GDScript, and the engine shutting down cleanly afterwards |
 | `packages/smoketest-held-objects` | A smoke test, run by `nix flake check`: the engine shuts down while Haskell holds objects of the extension |
 | `packages/smoketest-early-init` | A smoke test, run by `nix flake check`: an extension which runs code when the engine initializes the servers level, before the scene level |
+| `packages/smoketest-rts-args` | A smoke test, run by `nix flake check`: an extension whose RTS arguments come from its build and from `GHCRTS` |
+| `packages/smoketest-rts-default` | A smoke test, run by `nix flake check`: an extension which says nothing about its RTS arguments, and so gets the default `-N` |
 
 ## Getting started
 

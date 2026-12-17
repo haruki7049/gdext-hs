@@ -18,28 +18,43 @@
 --
 -- The first argument of 'exportExtension' is the @entry_symbol@ of the
 -- @.gdextension@ file. The library has to be linked with @-threaded@.
+--
+-- The arguments of the GHC runtime system are @-N@ unless 'exportExtensionWith'
+-- is given others.
+--
+-- The runtime also reads the environment variable @GHCRTS@. Every option of the
+-- runtime is enabled for it, such as those which write files (@-l@, @-S@) or
+-- change the heap, so whoever sets the environment of the Godot process can
+-- change how the runtime of every extension behaves. The arguments which are
+-- fixed at build time win over it: to choose an option such as @-N@ at run
+-- time, leave it out of 'rtsArgs'.
 module Godot.Extension
   ( Setup,
     Early,
     exportExtension,
     exportExtensionEarly,
+    ExportOptions (..),
+    defaultExportOptions,
+    exportExtensionWith,
+    exportExtensionEarlyWith,
     initializeExtension,
     initializeExtensionWith,
   )
 where
 
 import Control.Exception (finally)
-import Control.Monad (forM_, join, when)
+import Control.Monad (forM_, join, unless, when)
+import Data.Char (isAscii)
 import Data.IORef (newIORef, readIORef, writeIORef)
-import Data.List (isPrefixOf)
 import Data.Word (Word8)
 import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, Ptr)
 import Godot.Core
+import Godot.Extension.Internal
 import Godot.Guard
 import Godot.Interface
 import Language.Haskell.TH
-import Language.Haskell.TH.Syntax (ForeignSrcLang (LangC), addDependentFile, addForeignSource)
+import Language.Haskell.TH.Syntax (ForeignSrcLang (LangC), addForeignSource)
 
 -- | Called once the node classes are available, with the version string of the
 -- running engine. It registers the classes of the extension and returns the
@@ -118,7 +133,14 @@ initializeExtensionWith early setup getProcAddress libraryPtr initialization =
 -- the C code which starts and stops the Haskell runtime. Use it once per
 -- library.
 exportExtension :: String -> Name -> Q [Dec]
-exportExtension entrySymbol setup = exportWith entrySymbol [|initializeExtension $(varE setup)|]
+exportExtension = exportExtensionWith defaultExportOptions
+
+-- | Like 'exportExtension', with 'ExportOptions'.
+--
+-- > $(exportExtensionWith defaultExportOptions {rtsArgs = ["-N4", "-T"]} "my_extension_entry" 'setup)
+exportExtensionWith :: ExportOptions -> String -> Name -> Q [Dec]
+exportExtensionWith options entrySymbol setup =
+  exportWith options entrySymbol [|initializeExtension $(varE setup)|]
 
 -- | Like 'exportExtension', with a second name: an 'Early' action, which runs
 -- when the engine initializes the servers level, before it creates the display
@@ -131,12 +153,20 @@ exportExtension entrySymbol setup = exportWith entrySymbol [|initializeExtension
 -- >
 -- > $(exportExtensionEarly "my_extension_entry" 'early 'setup)
 exportExtensionEarly :: String -> Name -> Name -> Q [Dec]
-exportExtensionEarly entrySymbol early setup =
-  exportWith entrySymbol [|initializeExtensionWith (Just $(varE early)) $(varE setup)|]
+exportExtensionEarly = exportExtensionEarlyWith defaultExportOptions
 
-exportWith :: String -> Q Exp -> Q [Dec]
-exportWith entrySymbol initializer = do
-  addForeignSource LangC (entryStub entrySymbol)
+-- | Like 'exportExtensionEarly', with 'ExportOptions'.
+exportExtensionEarlyWith :: ExportOptions -> String -> Name -> Name -> Q [Dec]
+exportExtensionEarlyWith options entrySymbol early setup =
+  exportWith options entrySymbol [|initializeExtensionWith (Just $(varE early)) $(varE setup)|]
+
+exportWith :: ExportOptions -> String -> Q Exp -> Q [Dec]
+exportWith options entrySymbol initializer = do
+  unless (all (all isAscii) (rtsArgs options)) $
+    fail "Godot.Extension: the rtsArgs have to be ASCII"
+  when (any (`elem` ["", "+RTS", "-RTS", "--RTS"]) (rtsArgs options)) $
+    fail "Godot.Extension: the rtsArgs have to be neither empty nor one of +RTS, -RTS and --RTS"
+  addForeignSource LangC (entryStub options entrySymbol)
   name <- newName "gdextensionInit"
   signature <- [t|GetProcAddress -> Ptr () -> Ptr () -> IO Word8|]
   body <- initializer
@@ -145,36 +175,3 @@ exportWith entrySymbol initializer = do
       ValD (VarP name) (NormalB body) [],
       ForeignD (ExportF CCall haskellEntry name signature)
     ]
-
--- | The name under which the Haskell side is visible to the C stub.
-haskellEntry :: String
-haskellEntry = "hs_gd_entry"
-
--- | The C source which starts and stops the runtime, with a placeholder for the
--- entry symbol of the extension and one for 'haskellEntry'. It is read when this
--- module is compiled: the extension which is the user of this package has no
--- such file in its own directory.
-entryTemplate :: String
-entryTemplate =
-  $( do
-       let path = "cbits/entry.c.in"
-       addDependentFile path
-       contents <- runIO (readFile path)
-       litE (stringL contents)
-   )
-
--- | The runtime is started by the first call of the entry point rather than when
--- the library is loaded: by then every @foreign export@ has been registered.
-entryStub :: String -> String
-entryStub entrySymbol =
-  substitute [("@ENTRY_SYMBOL@", entrySymbol), ("@HASKELL_ENTRY@", haskellEntry)] entryTemplate
-
--- | Replaces each placeholder with its value, in one pass.
-substitute :: [(String, String)] -> String -> String
-substitute replacements = go
-  where
-    go [] = []
-    go text@(c : rest) =
-      case [(placeholder, value) | (placeholder, value) <- replacements, placeholder `isPrefixOf` text] of
-        (placeholder, value) : _ -> value ++ go (drop (length placeholder) text)
-        [] -> c : go rest

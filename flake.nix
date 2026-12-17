@@ -60,10 +60,12 @@
               gdextension,
               variable ? "",
               flags ? "",
+              environment ? "",
               directory ? "example-${name}",
             }:
             let
               setVariable = lib.optionalString (variable != "") "${variable}=1";
+              setEnvironment = lib.optionalString (environment != "") environment;
             in
             pkgs.runCommand "smoke-${name}"
               {
@@ -79,7 +81,7 @@
                 # project whose extension registers a class (godotengine/godot#111645).
                 echo 'res://${gdextension}' >project/.godot/extension_list.cfg
                 godot --headless --path project --import
-                ${setVariable} godot --headless ${flags} --path project --quit-after 100000 2>&1 | tee log
+                ${setEnvironment} ${setVariable} godot --headless ${flags} --path project --quit-after 100000 2>&1 | tee log
                 grep -qF '[SMOKE] PASS' log
                 touch $out
               '';
@@ -113,6 +115,8 @@
                   smoketest-script-callables/haskell \
                   smoketest-held-objects/haskell \
                   smoketest-early-init/haskell \
+                  smoketest-rts-args/haskell \
+                  smoketest-rts-default/haskell \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "example-vr-sandbox/haskell"} \
                   >>cabal.project
                 # The test suites of the examples are in the packages of the examples.
@@ -127,6 +131,8 @@
                   packages/smoketest-script-callables/haskell/src \
                   packages/smoketest-held-objects/haskell/src \
                   packages/smoketest-early-init/haskell/src \
+                  packages/smoketest-rts-args/haskell/src \
+                  packages/smoketest-rts-default/haskell/src \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/example-vr-sandbox/haskell/src packages/example-vr-sandbox/haskell/test"} \
                   -name '*.hs')
 
@@ -215,6 +221,21 @@
                 package = self'.packages.smoketest-early-init;
                 library = "libsmoketest-early-init-plugin.so";
                 gdextension = "early-init.gdextension";
+              };
+              smoke-rts-args = smokeCheck {
+                name = "rts-args";
+                directory = "smoketest-rts-args";
+                package = self'.packages.smoketest-rts-args;
+                library = "libsmoketest-rts-args-plugin.so";
+                gdextension = "rts-args.gdextension";
+                environment = "GHCRTS=\"-N3 -A8m\"";
+              };
+              smoke-rts-default = smokeCheck {
+                name = "rts-default";
+                directory = "smoketest-rts-default";
+                package = self'.packages.smoketest-rts-default;
+                library = "libsmoketest-rts-default-plugin.so";
+                gdextension = "rts-default.gdextension";
               };
             };
 

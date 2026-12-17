@@ -1,4 +1,5 @@
 #include "HsFFI.h"
+#include "Rts.h"
 
 extern HsWord8 @HASKELL_ENTRY@(void *, void *, void *);
 
@@ -12,10 +13,13 @@ __attribute__((destructor)) static void stop_runtime(void) {
 __attribute__((visibility("default"))) HsWord8
 @ENTRY_SYMBOL@(void *p_get_proc_address, void *p_library,
     void *r_initialization) {
-  static char *argv[] = {"gdextension", "+RTS", "-N", 0}, **argv_ = argv;
+  static char *argv[] = {@RTS_ARGV@, 0}, **argv_ = argv;
   static int argc = sizeof(argv) / sizeof(argv[0]) - 1;
   if (!started) {
-    hs_init(&argc, &argv_);
+    /* hs_init runs with RtsOptsSafeOnly, which rejects most flags, such as -A. */
+    RtsConfig conf = defaultRtsConfig;
+    conf.rts_opts_enabled = RtsOptsAll;
+    hs_init_ghc(&argc, &argv_, conf);
     started = 1;
   }
   return @HASKELL_ENTRY@(p_get_proc_address, p_library, r_initialization);

@@ -140,6 +140,7 @@ library
     Godot.Enums.Y
     Godot.Enums.Z
     Godot.Extension
+    Godot.Extension.Internal
     Godot.Handle
     Godot.Interface
     Godot.Kinds.A
