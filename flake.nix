@@ -35,6 +35,25 @@
           ...
         }:
         let
+          # The extension of a build for profiling is a shared library, so it needs the
+          # profiling libraries of the dynamic way (`p_dyn`), which nixpkgs builds only
+          # with `--enable-profiling-shared`.
+          profilingShared =
+            drv:
+            pkgs.haskell.lib.overrideCabal drv (old: {
+              enableLibraryProfiling = true;
+              enableSharedLibraries = true;
+              configureFlags = (old.configureFlags or [ ]) ++ [ "--enable-profiling-shared" ];
+            });
+
+          # The build of gdext runs Godot to dump the GDExtension API.
+          gdextWithGodot =
+            drv:
+            drv.overrideAttrs (old: {
+              nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.godotPackages_4_5.godot ];
+              preBuild = "export HOME=$TMPDIR\n" + (old.preBuild or "");
+            });
+
           nativeBuildInputs = [
             pkgs.godotPackages_4_5.godot # Godot
             pkgs.nil # Nix LSP
@@ -61,6 +80,7 @@
               variable ? "",
               flags ? "",
               environment ? "",
+              postCheck ? "",
               directory ? "example-${name}",
             }:
             let
@@ -83,6 +103,7 @@
                 godot --headless --path project --import
                 ${setEnvironment} ${setVariable} godot --headless ${flags} --path project --quit-after 100000 2>&1 | tee log
                 grep -qF '[SMOKE] PASS' log
+                ${postCheck}
                 touch $out
               '';
 
@@ -117,6 +138,7 @@
                   smoketest-early-init/haskell \
                   smoketest-rts-args/haskell \
                   smoketest-rts-default/haskell \
+                  smoketest-profiling/haskell \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "example-vr-sandbox/haskell"} \
                   >>cabal.project
                 # The test suites of the examples are in the packages of the examples.
@@ -133,6 +155,7 @@
                   packages/smoketest-early-init/haskell/src \
                   packages/smoketest-rts-args/haskell/src \
                   packages/smoketest-rts-default/haskell/src \
+                  packages/smoketest-profiling/haskell/src \
                   ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux "packages/example-vr-sandbox/haskell/src packages/example-vr-sandbox/haskell/test"} \
                   -name '*.hs')
 
@@ -237,6 +260,18 @@
                 library = "libsmoketest-rts-default-plugin.so";
                 gdextension = "rts-default.gdextension";
               };
+              smoke-profiling = smokeCheck {
+                name = "profiling";
+                directory = "smoketest-profiling";
+                package = config.haskellProjects.profiling.outputs.packages.smoketest-profiling.package;
+                library = "libsmoketest-profiling-plugin.so";
+                gdextension = "profiling.gdextension";
+                # Godot runs in the directory of the project, where the runtime system writes the profile.
+                postCheck = ''
+                  test -s project/gdextension.prof
+                  grep -qF -- '-p -RTS' project/gdextension.prof
+                '';
+              };
             };
 
           treefmt = {
@@ -263,20 +298,39 @@
             programs.shfmt.enable = true;
           };
 
+          # The same packages as the default project, built for profiling. Only the
+          # checks use it: the packages which they run are wired by hand.
+          haskellProjects.profiling = {
+            basePackages = pkgs.haskell.packages.ghc912;
+            autoWire = [ ];
+            devShell.enable = false;
+
+            settings.unliftio-core.custom = profilingShared;
+            settings.gdext.custom = drv: profilingShared (gdextWithGodot drv);
+            settings.smoketest-profiling.custom =
+              drv:
+              pkgs.haskell.lib.overrideCabal (profilingShared drv) (_: {
+                # Link the profiling runtime system into the extension.
+                enableExecutableProfiling = true;
+                # The extension has the directory of the build in its RPATH, which
+                # the audit of Nix refuses, and not the one of its library.
+                preFixup = ''
+                  for plugin in $(find $out -name '*-plugin.so'); do
+                    libdir=$(dirname $(find $out -name 'libHS*_p-ghc*.so' | head -n 1))
+                    rpath=$(patchelf --print-rpath $plugin | tr ':' '\n' | grep -v '^/build/' | paste -sd:)
+                    patchelf --set-rpath "$libdir:$rpath" $plugin
+                  done
+                '';
+              });
+          };
+
           haskellProjects.default = {
             basePackages = pkgs.haskell.packages.ghc912;
 
             # The build of gdext runs Godot to dump the GDExtension API.
             settings.gdext-tests.check = true;
 
-            settings.gdext = {
-              custom =
-                drv:
-                drv.overrideAttrs (old: {
-                  nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.godotPackages_4_5.godot ];
-                  preBuild = "export HOME=$TMPDIR\n" + (old.preBuild or "");
-                });
-            };
+            settings.gdext.custom = gdextWithGodot;
 
             devShell = {
               enable = true;

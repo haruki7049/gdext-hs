@@ -13,3 +13,4 @@ packages:
   ./packages/smoketest-early-init/haskell
   ./packages/smoketest-rts-args/haskell
   ./packages/smoketest-rts-default/haskell
+  ./packages/smoketest-profiling/haskell
