@@ -315,8 +315,13 @@
                 # The extension has the directory of the build in its RPATH, which
                 # the audit of Nix refuses, and not the one of its library.
                 preFixup = ''
+                  library=$(find $out -name 'libHS*_p-ghc*.so' | head -n 1)
+                  if [ -z "$library" ]; then
+                    echo "no profiling library of the package in $out" >&2
+                    exit 1
+                  fi
+                  libdir=$(dirname "$library")
                   for plugin in $(find $out -name '*-plugin.so'); do
-                    libdir=$(dirname $(find $out -name 'libHS*_p-ghc*.so' | head -n 1))
                     rpath=$(patchelf --print-rpath $plugin | tr ':' '\n' | grep -v '^/build/' | paste -sd:)
                     patchelf --set-rpath "$libdir:$rpath" $plugin
                   done
