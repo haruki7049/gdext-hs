@@ -123,8 +123,9 @@ anew, by the function of its `Lifecycle`:
   not called again.
 - The action of `exportExtensionEarly` does not run again.
 
-Godot crashes if a script still holds a `Callable` made by Haskell during the
-reload.
+A `Callable` made by Haskell which a script still holds across the reload is no
+longer valid: `is_valid` returns `false` and calling it fails. Make it again
+after the reload. This works on Linux and macOS on x86_64 and aarch64.
 
 ## Notes
 
