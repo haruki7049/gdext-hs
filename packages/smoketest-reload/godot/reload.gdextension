@@ -1,0 +1,7 @@
+[configuration]
+entry_symbol = "godot_haskell_entry"
+compatibility_minimum = "4.5"
+reloadable = true
+
+[libraries]
+linux.x86_64 = "res://bin/linux/libsmoketest-reload-plugin.so"

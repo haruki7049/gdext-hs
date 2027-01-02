@@ -11,6 +11,7 @@ module Godot.ClassRegistry
     Part (..),
     Parts (..),
     runParts,
+    readyParts,
     partState,
 
     -- * Classes
@@ -66,13 +67,18 @@ data Parts = Parts
 -- part before it which has any.
 runParts :: Parts -> String -> Ptr (Ptr ()) -> Ptr () -> IO ()
 runParts parts name arguments result = do
-  when (name == "_ready") (mapM_ partReady (partsInOrder parts))
+  when (name == "_ready") (readyParts parts)
   go (reverse (partsInOrder parts))
   where
     go [] = pure ()
     go (part : earlier)
       | partImplements part name = partRun part name (go earlier) arguments result
       | otherwise = go earlier
+
+-- | Makes the states which are made in @_ready@ and do not exist yet, starting
+-- with the one of the first part.
+readyParts :: Parts -> IO ()
+readyParts = mapM_ partReady . partsInOrder
 
 -- | The state of the class with the name, if the instance has a part for it
 -- of the type.

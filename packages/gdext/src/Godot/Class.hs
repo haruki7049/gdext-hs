@@ -47,6 +47,10 @@
 -- of the object or of the nearest class which it is derived from, and
 -- 'virtualWithSuper' runs the one of the class it is derived from, as @super@
 -- does.
+--
+-- The editor can reload an extension whose @.gdextension@ file says
+-- @reloadable = true@. The engine keeps the objects and the values of their
+-- stored properties, while every Haskell state is made anew (see 'Lifecycle').
 module Godot.Class
   ( ClassSpec (..),
     Lifecycle (..),
@@ -78,8 +82,9 @@ module Godot.Class
 where
 
 import Control.Exception (onException)
-import Control.Monad (forM, forM_, unless)
+import Control.Monad (forM, forM_, unless, when)
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Int (Int32)
 import Data.List (nub)
 import Data.Typeable (Typeable)
 import Data.Word (Word32, Word8)
@@ -92,7 +97,11 @@ import Foreign.StablePtr
     newStablePtr,
   )
 import Foreign.Storable (peek)
+import Godot.Cast (castTo)
 import Godot.ClassRegistry
+import Godot.ClassTags (nodeClass)
+import Godot.Classes.E (engineIsEditorHint, engineSingleton)
+import Godot.Classes.N (nodeIsNodeReady)
 import Godot.Core
 import Godot.Guard
 import Godot.Interface
@@ -107,6 +116,10 @@ import Godot.VirtualMethod
 type CreateInstance = Ptr () -> Word8 -> IO (Ptr ())
 
 type FreeInstance = Ptr () -> Ptr () -> IO ()
+
+type RecreateInstance = Ptr () -> Ptr () -> IO (Ptr ())
+
+type Notification = Ptr () -> Int32 -> Word8 -> IO ()
 
 type CallVirtual = Ptr () -> Ptr (Ptr ()) -> Ptr () -> IO ()
 
@@ -133,10 +146,21 @@ foreign import ccall "wrapper"
   wrapFreeInstance :: FreeInstance -> IO (FunPtr FreeInstance)
 
 foreign import ccall "wrapper"
+  wrapRecreateInstance :: RecreateInstance -> IO (FunPtr RecreateInstance)
+
+foreign import ccall "wrapper"
+  wrapNotification :: Notification -> IO (FunPtr Notification)
+
+foreign import ccall "wrapper"
   wrapCallVirtual :: CallVirtual -> IO (FunPtr CallVirtual)
 
 foreign import ccall "wrapper"
   wrapGetVirtual :: GetVirtual -> IO (FunPtr GetVirtual)
+
+-- | @NOTIFICATION_EXTENSION_RELOADED@ of @Object@, which an object gets once the
+-- engine has reloaded the extension and restored the properties of the objects
+notificationExtensionReloaded :: Int32
+notificationExtensionReloaded = 2
 
 -- | The getter and the setter of the property, and the action which registers
 -- it once they are
@@ -215,6 +239,34 @@ registerClass (ClassSpec this life implementations ownMethods ownSignals) = with
       freeStablePtr stable
       releaseWhileShuttingDown ctx
 
+  -- When the editor reloads the extension, the engine keeps the objects and only
+  -- asks for new instances. It attaches them to the objects itself, and then
+  -- restores the properties.
+  recreate <- wrapRecreateInstance $ \_classData pointer ->
+    guarded "recreate_instance" nullPtr $ do
+      releasePendingValues ctx
+      parts <- partsOf pointer
+      stable <- newStablePtr parts
+      insertObject registry pointer parts
+      pure (castStablePtrToPtr stable)
+
+  -- The engine does not call @_ready@ again after a reload, so the states which
+  -- are made there are made once the properties are restored. Only the editor
+  -- reloads extensions, so that a game does not enter Haskell for every
+  -- notification of every object.
+  inEditor <- runGodot ctx (engineSingleton >>= engineIsEditorHint)
+  notification <-
+    if inEditor
+      then wrapNotification $ \instancePtr what _reversed ->
+        when (what == notificationExtensionReloaded) $
+          guarded "notification" () $ do
+            releasePendingValues ctx
+            parts <- deRefStablePtr (castPtrToStablePtr instancePtr)
+            object <- requireObject ("reloaded " ++ registered) (borrowedObject (partsObject parts))
+            wasReady <- runGodot ctx (castTo nodeClass object >>= maybe (pure False) nodeIsNodeReady)
+            when wasReady (readyParts parts)
+      else pure nullFunPtr
+
   getVirtual <- wrapGetVirtual $ \_classData requested _hash ->
     guarded "get_virtual" nullFunPtr $ do
       -- Equal StringNames share their data, so the pointers can be compared.
@@ -233,7 +285,9 @@ registerClass (ClassSpec this life implementations ownMethods ownSignals) = with
     parent
     create
     destroyInstance
+    recreate
     getVirtual
+    notification
   insertClass registry registered (ClassEntry engineClass offered partsOf)
 
   releases <- newIORef []
@@ -253,7 +307,9 @@ registerClass (ClassSpec this life implementations ownMethods ownSignals) = with
     classdbUnregisterExtensionClass api (library ctx) name
     freeHaskellFunPtr create
     freeHaskellFunPtr destroyInstance
+    freeHaskellFunPtr recreate
     freeHaskellFunPtr getVirtual
+    when (notification /= nullFunPtr) (freeHaskellFunPtr notification)
     forM_ overrides (freeHaskellFunPtr . snd)
     readIORef releases >>= sequence_
 

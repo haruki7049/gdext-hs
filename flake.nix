@@ -136,6 +136,7 @@
                   smoketest-script-callables/haskell \
                   smoketest-held-objects/haskell \
                   smoketest-early-init/haskell \
+                  smoketest-reload/haskell \
                   smoketest-rts-args/haskell \
                   smoketest-rts-default/haskell \
                   smoketest-profiling/haskell \
@@ -153,6 +154,7 @@
                   packages/smoketest-script-callables/haskell/src \
                   packages/smoketest-held-objects/haskell/src \
                   packages/smoketest-early-init/haskell/src \
+                  packages/smoketest-reload/haskell/src \
                   packages/smoketest-rts-args/haskell/src \
                   packages/smoketest-rts-default/haskell/src \
                   packages/smoketest-profiling/haskell/src \
@@ -244,6 +246,16 @@
                 package = self'.packages.smoketest-early-init;
                 library = "libsmoketest-early-init-plugin.so";
                 gdextension = "early-init.gdextension";
+              };
+              # The editor is what reloads extensions, so the test is a plugin of it.
+              smoke-reload = smokeCheck {
+                name = "reload";
+                directory = "smoketest-reload";
+                package = self'.packages.smoketest-reload;
+                library = "libsmoketest-reload-plugin.so";
+                gdextension = "reload.gdextension";
+                variable = "RELOAD_SMOKE";
+                flags = "--editor";
               };
               smoke-rts-args = smokeCheck {
                 name = "rts-args";

@@ -49,6 +49,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Word (Word8)
 import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, Ptr)
+import Godot.Classes.E (engineHasSingleton, engineSingleton)
 import Godot.Core
 import Godot.Extension.Internal
 import Godot.Guard
@@ -69,7 +70,8 @@ type Setup = String -> GodotM (GodotM ())
 -- setting with the suffix of the platform wins over @display/display_server/driver@).
 -- Only what the engine has initialized at this level is available, such as
 -- @ProjectSettings@, so do not register classes here. It runs in a context of its
--- own, whose values are released when it has returned.
+-- own, whose values are released when it has returned. It does not run again when
+-- the editor reloads the extension, as the servers exist by then.
 type Early = String -> GodotM ()
 
 -- | @GDEXTENSION_INITIALIZATION_SERVERS@, before the display server is created
@@ -106,8 +108,7 @@ initializeExtensionWith early setup getProcAddress libraryPtr initialization =
       forM_ early $ \action ->
         when (level == serversLevel) $
           guarded "initialize early" () $ do
-            ctx <- newContext api libraryPtr
-            runGodot ctx (action version) `finally` (releaseHeldValues ctx >> freeContext ctx)
+            runInOwnContext api libraryPtr (action version)
       when (level == sceneLevel) $
         guarded "initialize" () $ do
           ctx <- newContext api libraryPtr
@@ -126,8 +127,24 @@ initializeExtensionWith early setup getProcAddress libraryPtr initialization =
           join (readIORef cleanup)
           writeIORef cleanup (pure ())
 
-    fillInitialization initialization (maybe sceneLevel (const serversLevel) early) initialize deinitialize
+    -- The engine refuses to reload an extension which asks for a level below the
+    -- scene level, and has unloaded the old library by then.
+    level <- case early of
+      Nothing -> pure sceneLevel
+      Just _ -> do
+        serversExist <- runInOwnContext api libraryPtr $ do
+          engine <- engineSingleton
+          engineHasSingleton engine "RenderingServer"
+        pure (if serversExist then sceneLevel else serversLevel)
+    fillInitialization initialization level initialize deinitialize
     pure 1
+
+-- | Runs the action in a context of its own, whose values are released when it
+-- has returned.
+runInOwnContext :: Interface -> Ptr () -> GodotM a -> IO a
+runInOwnContext api libraryPtr action = do
+  ctx <- newContext api libraryPtr
+  runGodot ctx action `finally` (releaseHeldValues ctx >> freeContext ctx)
 
 -- | Defines the entry point of an extension for the given 'Setup', together with
 -- the C code which starts and stops the Haskell runtime. Use it once per

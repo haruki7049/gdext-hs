@@ -71,7 +71,8 @@ foreign import ccall safe "dynamic"
 -- | Fills @GDExtensionClassCreationInfo5@ and registers the class. It takes the
 -- registration function of the interface, the library, the class name, the
 -- parent class name and the callbacks. The call is @safe@ as before: the engine
--- is free to call into Haskell while it registers.
+-- is free to call into Haskell while it registers. The callback for the
+-- notifications may be null.
 registerClassInC ::
   FunPtr () ->
   Ptr () ->
@@ -80,8 +81,10 @@ registerClassInC ::
   FunPtr a ->
   FunPtr b ->
   FunPtr c ->
+  FunPtr d ->
+  FunPtr e ->
   IO ()
-registerClassInC register library className parentName create free getVirtual =
+registerClassInC register library className parentName create free recreate getVirtual notification =
   allocaBytes #{size GDExtensionClassCreationInfo5} $ \info -> do
     fillBytes info 0 #{size GDExtensionClassCreationInfo5}
     #{poke GDExtensionClassCreationInfo5, is_exposed} info (1 :: #{type GDExtensionBool})
@@ -89,7 +92,9 @@ registerClassInC register library className parentName create free getVirtual =
     #{poke GDExtensionClassCreationInfo5, is_runtime} info (1 :: #{type GDExtensionBool})
     #{poke GDExtensionClassCreationInfo5, create_instance_func} info create
     #{poke GDExtensionClassCreationInfo5, free_instance_func} info free
+    #{poke GDExtensionClassCreationInfo5, recreate_instance_func} info recreate
     #{poke GDExtensionClassCreationInfo5, get_virtual_func} info getVirtual
+    #{poke GDExtensionClassCreationInfo5, notification_func} info notification
     callRegisterClass (castFunPtr register) library className parentName info
 
 foreign import ccall unsafe "dynamic"
