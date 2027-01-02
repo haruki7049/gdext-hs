@@ -34,6 +34,7 @@ module Godot.Lifecycle
     noParts,
     addPart,
     runParts,
+    readyParts,
     partInstanceState,
   )
 where
@@ -46,7 +47,7 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
 import Data.Typeable (Typeable)
 import Foreign.Ptr (Ptr)
-import Godot.ClassRegistry (Part (..), Parts (..), partState, runParts)
+import Godot.ClassRegistry (Part (..), Parts (..), partState, readyParts, runParts)
 import Godot.Core
 import Godot.ValueType.Internal (Property)
 import Godot.VirtualMethod
@@ -77,6 +78,10 @@ data Lifecycle p s
   = -- | When the node is ready, in @_ready@, where its children can be made. For
     -- classes derived from @Node@. The state is made once, even if the node is
     -- ready again.
+    --
+    -- When the editor reloads the extension, the state of a node which has been
+    -- ready is made again, after its properties have been restored. The
+    -- implementations of @_ready@ do not run again.
     AtReady (Obj p -> GodotM s)
   | -- | When the object is created. For classes which are not nodes, which are
     -- never ready.

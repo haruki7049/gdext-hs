@@ -55,6 +55,17 @@ spec = describe "Lifecycle" $ do
   it "has the state of a class with properties from the creation on" $
     run (const (AtCreationWith [] (\_ -> pure 0))) ["_process"] `shouldReturn` ["process 1"]
 
+  it "makes the state after a reload without running the _ready of the class" $ do
+    seen <- newIORef []
+    runGodot noEngine $ do
+      object <- liftIO dummy
+      parts <- addPart "Reloaded" (atReady seen) (noting seen) object (noParts nullPtr)
+      liftIO $ do
+        readyParts parts
+        readyParts parts
+        runParts parts "_process" nullPtr nullPtr
+    readIORef seen `shouldReturn` ["make", "process 11"]
+
   it "skips the methods with the state if making it fails" $ do
     seen <- newIORef []
     let life = AtReady (\_ -> fail "no")

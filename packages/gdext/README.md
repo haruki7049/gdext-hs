@@ -111,6 +111,21 @@ echo 'res://echo-hello.gdextension' > godot/.godot/extension_list.cfg
 godot --headless --path godot --import
 ```
 
+## Reloading it in the editor
+
+With `reloadable = true` under `[configuration]` of the `.gdextension` file, the
+editor reloads the library after it has been built again. Objects stay, and the
+engine restores the properties which it stores; every Haskell state is made
+anew, by the function of its `Lifecycle`:
+
+- `AtCreation` and `AtCreationWith` make it before the properties are restored.
+- `AtReady` makes it after that, if the node has been ready. `_ready` itself is
+  not called again.
+- The action of `exportExtensionEarly` does not run again.
+
+Godot crashes if a script still holds a `Callable` made by Haskell during the
+reload.
+
 ## Notes
 
 - The memory layouts assume a 64-bit Godot with single-precision vectors.
