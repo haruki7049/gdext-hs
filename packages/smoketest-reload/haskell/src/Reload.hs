@@ -2,13 +2,15 @@
 --
 -- * @Reloaded@, on @Node@, has the property @label@.
 -- * @ReloadedChild@, derived from @Reloaded@, makes its state in @_ready@ and
---   notes the @label@ which it finds then.
+--   notes the @label@ which it finds then. Its @make_callable@ gives a callable
+--   made by Haskell, which the plugin keeps through the reloads.
 --
 -- There is an action for the servers level too, as the engine only reloads an
 -- extension which asks for the scene level.
 module Reload (early, setup) where
 
 import Data.List (intercalate)
+import Godot.Callable
 import Godot.Class
 import Godot.ClassTags (nodeClass)
 import Godot.ClassTypes (Node, NodeTag)
@@ -56,7 +58,13 @@ child =
       virtuals = [virtual nodeVirtualReady (note "ready")],
       methods =
         [ method "touch" noMore (note "touched"),
-          method "child_log" (returns string) (fmap (intercalate "|") . getState)
+          method "child_log" (returns string) (fmap (intercalate "|") . getState),
+          method
+            "make_callable"
+            (arg "owner" (object :: Type (Maybe Node)) $ returns callable)
+            ( \_ owner ->
+                maybe (fail "no owner") (\node -> newCallable node (returns int) (pure 42)) owner
+            )
         ],
       signals = []
     }
