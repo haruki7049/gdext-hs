@@ -37,10 +37,23 @@ func run() -> void:
 	var placeholder = ClassDB.instantiate("Reloaded")
 	placeholder.label = "placeholder"
 
+	# A callable which Haskell has made, and which a script holds through the
+	# reloads. It is no longer valid afterwards, and calling it must not crash.
+	var held: Callable = ready_child.make_callable(ready_child)
+	check("callable before the reload", held.call(), 42)
+
 	for i in 2:
 		var suffix := " after reload %d" % (i + 1)
 		var status := GDExtensionManager.reload_extension(EXTENSION)
 		check("status" + suffix, status, GDExtensionManager.LOAD_STATUS_OK)
+		check("old callable is valid" + suffix, held.is_valid(), false)
+		check("old callable's arguments" + suffix, held.get_argument_count(), 0)
+		# Deferred, as the engine reports the failure of a call, which would end
+		# this function.
+		held.call_deferred()
+		await get_tree().process_frame
+		var made: Callable = ready_child.make_callable(ready_child)
+		check("new callable" + suffix, made.call(), 42)
 		check("class" + suffix, ready_child.get_class(), "ReloadedChild")
 		check("label" + suffix, ready_child.label, "kept")
 		# The state is a new one, made from the restored label without _ready.

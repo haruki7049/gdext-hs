@@ -14,8 +14,9 @@ import Data.Proxy (Proxy (..))
 import Data.Word (Word64, Word8)
 import Foreign.C.Types (CInt)
 import Foreign.Marshal.Alloc (free, mallocBytes)
+import Foreign.Marshal.Array (peekArray, withArray)
 import Foreign.Marshal.Utils (fromBool)
-import Foreign.Ptr (FunPtr, Ptr, castPtr, intPtrToPtr, ptrToIntPtr)
+import Foreign.Ptr (FunPtr, Ptr, castFunPtrToPtr, castPtr, castPtrToFunPtr, intPtrToPtr, ptrToIntPtr)
 import Foreign.Storable (poke)
 import Godot.ClassTypes (asObject)
 import Godot.Classes.O (objectGetInstanceId)
@@ -31,6 +32,9 @@ type CallCallback = Ptr () -> Ptr (Ptr ()) -> Word -> Ptr () -> Ptr () -> IO ()
 type FreeCallback = Ptr () -> IO ()
 
 type ValidCallback = Ptr () -> IO Word8
+
+foreign import ccall unsafe "hs_gd_callable_stubs"
+  callableStubs :: Ptr (Ptr ()) -> IO ()
 
 foreign import ccall "wrapper"
   wrapCall :: CallCallback -> IO (FunPtr CallCallback)
@@ -67,7 +71,14 @@ makeCallbacks ctx = callbacks (connections ctx) $ do
       found <- lookupEntry (connections ctx) (keyOf userdata)
       poke known (maybe 0 (const 1) found)
       pure (maybe 0 entryArguments found)
-  pure (Callbacks call release valid count)
+  -- The engine gets stubs, which stay when the library is unloaded.
+  withArray [castFunPtrToPtr call, castFunPtrToPtr valid, castFunPtrToPtr release, castFunPtrToPtr count] $ \functions -> do
+    callableStubs functions
+    stubs <- peekArray 4 functions
+    case stubs of
+      [callStub, validStub, releaseStub, countStub] ->
+        pure (Callbacks (castPtrToFunPtr callStub) (castPtrToFunPtr releaseStub) (castPtrToFunPtr validStub) (castPtrToFunPtr countStub))
+      _ -> fail "gdext: a custom callable has four functions"
   where
     keyOf = fromIntegral . ptrToIntPtr
 

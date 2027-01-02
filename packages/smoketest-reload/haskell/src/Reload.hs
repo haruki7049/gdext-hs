@@ -2,7 +2,8 @@
 --
 -- * @Reloaded@, on @Node@, has the property @label@.
 -- * @ReloadedChild@, derived from @Reloaded@, makes its state in @_ready@ and
---   notes the @label@ which it finds then.
+--   notes the @label@ which it finds then. Its @make_callable@ gives a callable
+--   made by Haskell, which the plugin keeps through the reloads.
 --
 -- Both note in the metadata of @Engine@ that @beforeUnload@ has run.
 --
@@ -12,6 +13,7 @@ module Reload (early, setup) where
 
 import Control.Monad ((>=>))
 import Data.List (intercalate)
+import Godot.Callable
 import Godot.Class
 import Godot.ClassTags (nodeClass)
 import Godot.ClassTypes (Node, NodeTag)
@@ -76,7 +78,13 @@ child =
         ],
       methods =
         [ method "touch" noMore (note "touched"),
-          method "child_log" (returns string) (fmap (intercalate "|" . snd) . getState)
+          method "child_log" (returns string) (fmap (intercalate "|" . snd) . getState),
+          method
+            "make_callable"
+            (arg "owner" (object :: Type (Maybe Node)) $ returns callable)
+            ( \_ owner ->
+                maybe (fail "no owner") (\node -> newCallable node (returns int) (pure 42)) owner
+            )
         ],
       signals = []
     }
