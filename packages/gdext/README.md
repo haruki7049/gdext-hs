@@ -123,6 +123,11 @@ anew, by the function of its `Lifecycle`:
   not called again.
 - The action of `exportExtensionEarly` does not run again.
 
+Before the library is unloaded, `beforeUnload` in the `virtuals` of a class runs
+for every object of it which has a state. Stop there whatever may call back into
+the library, such as a listener of a C library. It also runs when Godot quits,
+for the objects which are still alive then.
+
 A `Callable` made by Haskell which a script still holds across the reload is no
 longer valid: `is_valid` returns `false` and calling it fails. Make it again
 after the reload. This works on Linux and macOS on x86_64 and aarch64.

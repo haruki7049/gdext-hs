@@ -66,6 +66,7 @@ module Godot.Class
     beforeReadyWithSuper,
     unsafeVirtual,
     unsafeBeforeReady,
+    beforeUnload,
     EngineClass,
     unsafeEngineClass,
     ExtensionClass,

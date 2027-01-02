@@ -49,6 +49,7 @@ import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Word (Word8)
 import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, Ptr)
+import Godot.ClassRegistry (unloadObjects)
 import Godot.Classes.E (engineHasSingleton, engineSingleton)
 import Godot.Core
 import Godot.Extension.Internal
@@ -117,6 +118,9 @@ initializeExtensionWith early setup getProcAddress libraryPtr initialization =
           registerShutdown api libraryPtr shutdown
           unregister <- runGodot ctx (setup version)
           writeIORef cleanup $ do
+            -- First, as the functions may use anything which is released below.
+            releasePendingValues ctx
+            unloadObjects (classes ctx)
             releaseHeldValues ctx
             runGodot ctx unregister
             freeContext ctx
