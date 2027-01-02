@@ -1,5 +1,6 @@
 module LifecycleSpec (spec) where
 
+import Control.Monad ((>=>))
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Maybe (isJust)
 import Foreign.Marshal.Alloc (alloca)
@@ -79,6 +80,23 @@ spec = describe "Lifecycle" $ do
     methodNames (AtReady (\_ -> pure (0 :: Int))) [] `shouldBe` ["_ready"]
     methodNames (AtCreation (\_ -> pure (0 :: Int))) [unsafeBeforeReady "_exit_tree" (\_ _ _ -> pure ())] `shouldBe` ["_exit_tree"]
 
+  it "does not offer beforeUnload to the engine" $
+    methodNames (AtCreation (\_ -> pure (0 :: Int))) [beforeUnload (\_ -> pure ())] `shouldBe` []
+
+  it "runs beforeUnload with the state, and goes on after an exception" $ do
+    seen <- newIORef []
+    let virtuals =
+          [ beforeUnload (\_ -> fail "no"),
+            beforeUnload (getState >=> note seen . ("unload " ++) . show)
+          ]
+    parts <- runGodot noEngine $ do
+      object <- liftIO dummy
+      addPart "Unloaded" (atReady seen) virtuals object (noParts nullPtr)
+    unloadParts parts
+    readyParts parts
+    unloadParts parts
+    readIORef seen `shouldReturn` ["make", "unload 10"]
+
   it "writes the default result of a method which does not run" $
     result atReady [virtual answer (\_ -> pure 5)] `shouldReturn` (-1)
 
@@ -115,6 +133,13 @@ spec = describe "Lifecycle" $ do
       parts <- derived (creation, [named seen ready "base"]) (creation, [child])
       runParts parts "_process" nullPtr nullPtr
       readIORef seen `shouldReturn` ["child"]
+
+    it "runs beforeUnload of every class, starting with the class of the object" $ do
+      seen <- newIORef []
+      let unloading name = beforeUnload (\_ -> note seen name)
+      parts <- derived (creation, [unloading "base"]) (creation, [unloading "child"])
+      unloadParts parts
+      readIORef seen `shouldReturn` ["child", "base"]
 
     it "makes the states starting with the class it is derived from" $ do
       seen <- newIORef []

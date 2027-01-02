@@ -12,6 +12,7 @@ module Godot.ClassRegistry
     Parts (..),
     runParts,
     readyParts,
+    unloadParts,
     partState,
 
     -- * Classes
@@ -26,10 +27,11 @@ module Godot.ClassRegistry
     insertObject,
     deleteObject,
     lookupObject,
+    unloadObjects,
   )
 where
 
-import Control.Monad (when)
+import Control.Monad (forM_, when, (>=>))
 import Data.Dynamic (Dynamic, fromDynamic)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import qualified Data.Map.Strict as Map
@@ -47,7 +49,9 @@ data Part = Part
     -- | Runs the implementations of the class of the virtual method, given the
     -- action which runs the ones of the class it is derived from, and the
     -- pointers to the arguments and the one for the result
-    partRun :: String -> IO () -> Ptr (Ptr ()) -> Ptr () -> IO ()
+    partRun :: String -> IO () -> Ptr (Ptr ()) -> Ptr () -> IO (),
+    -- | Runs what the class does before the extension is unloaded
+    partUnload :: IO ()
   }
 
 -- | The instance of an object: its parts, starting with the class which is
@@ -79,6 +83,11 @@ runParts parts name arguments result = do
 -- with the one of the first part.
 readyParts :: Parts -> IO ()
 readyParts = mapM_ partReady . partsInOrder
+
+-- | Runs what every part does before the extension is unloaded, starting with
+-- the last one.
+unloadParts :: Parts -> IO ()
+unloadParts = mapM_ partUnload . reverse . partsInOrder
 
 -- | The state of the class with the name, if the instance has a part for it
 -- of the type.
@@ -121,3 +130,10 @@ deleteObject (Classes _ objects) pointer = atomicModifyIORef' objects (\m -> (Ma
 
 lookupObject :: Classes -> Ptr () -> IO (Maybe Parts)
 lookupObject (Classes _ objects) pointer = Map.lookup pointer <$> readIORef objects
+
+-- | 'unloadParts' for every object. An object may be freed by what runs for
+-- another one, so each is looked up again right before.
+unloadObjects :: Classes -> IO ()
+unloadObjects registry@(Classes _ objects) = do
+  pointers <- Map.keys <$> readIORef objects
+  forM_ pointers (lookupObject registry >=> mapM_ unloadParts)

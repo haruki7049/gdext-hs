@@ -48,6 +48,11 @@ func run() -> void:
 		ready_child.touch()
 		check("touched log" + suffix, ready_child.child_log(), "made with kept|touched")
 		check("label of the placeholder" + suffix, placeholder.label, "placeholder")
+		# Each reload runs beforeUnload of the derived class first. The waiting
+		# child has no state of its own class yet.
+		check("unloads" + suffix, Engine.get_meta("unloads_kept", ""), "child;base;".repeat(i + 1))
+		check("unloads of the waiting child" + suffix, Engine.get_meta("unloads_waiting", ""), "base;".repeat(i + 1))
+		check("unloads of the placeholder" + suffix, Engine.get_meta("unloads_placeholder", ""), "")
 
 	# A node which has not been ready makes its state in _ready as usual.
 	add_child(waiting_child)

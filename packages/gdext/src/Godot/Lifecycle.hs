@@ -20,6 +20,7 @@ module Godot.Lifecycle
     beforeReadyWithSuper,
     unsafeVirtual,
     unsafeBeforeReady,
+    beforeUnload,
 
     -- * Instances
     Instance,
@@ -35,11 +36,12 @@ module Godot.Lifecycle
     addPart,
     runParts,
     readyParts,
+    unloadParts,
     partInstanceState,
   )
 where
 
-import Control.Monad (when)
+import Control.Monad (forM_, when)
 import Data.Dynamic (toDyn)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (nub)
@@ -47,8 +49,9 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (isNothing)
 import Data.Typeable (Typeable)
 import Foreign.Ptr (Ptr)
-import Godot.ClassRegistry (Part (..), Parts (..), partState, readyParts, runParts)
+import Godot.ClassRegistry (Part (..), Parts (..), partState, readyParts, runParts, unloadParts)
 import Godot.Core
+import Godot.Guard
 import Godot.ValueType.Internal (Property)
 import Godot.VirtualMethod
 
@@ -111,6 +114,8 @@ type Call = Ptr (Ptr ()) -> Ptr () -> GodotM ()
 data Body p s
   = OnState (GodotM () -> Ref s -> Call)
   | OnObject (GodotM () -> Obj p -> Call)
+  | -- | Not a method of the engine, see 'beforeUnload'
+    OnUnload (Ref s -> GodotM ())
 
 -- | Implements the method with a function which gets the state. It does not run
 -- before the state has been made, and never if making it has failed. A @_ready@
@@ -165,6 +170,23 @@ unsafeVirtual name = Virtual name (\_ -> pure ()) . OnState . const
 unsafeBeforeReady :: String -> (Obj p -> Ptr (Ptr ()) -> Ptr () -> GodotM ()) -> Virtual p s
 unsafeBeforeReady name = Virtual name (\_ -> pure ()) . OnObject . const
 
+-- | Runs the function for every object which has a state, right before the
+-- extension is unloaded: when the editor reloads it, and when the engine quits
+-- for the objects which are still alive then. Put it in @virtuals@, although it
+-- is not a method of the engine.
+--
+-- Stop here whatever may call back into the library, such as a listener of a C
+-- library or a thread of your own, as the code of the callback is gone
+-- afterwards. The editor has saved the stored properties by now, including the
+-- metadata of the object, so a change of them here may be lost in a reload.
+--
+-- In a class derived from another class of the extension, the functions of
+-- every class run, starting with the one of the class of the object, so there
+-- is no action like the one of 'virtualWithSuper'. An exception is printed, and
+-- the other functions still run.
+beforeUnload :: (Ref s -> GodotM ()) -> Virtual p s
+beforeUnload = Virtual "" (\_ -> pure ()) . OnUnload
+
 data Instance p s = Instance (Obj p) (IORef (Maybe (Ref s)))
 
 createInstance :: Lifecycle p s -> Obj p -> GodotM (Instance p s)
@@ -187,8 +209,10 @@ lifecycleProperties _ = []
 
 -- | The virtual methods which a class with these has to offer to the engine.
 methodNames :: Lifecycle p s -> [Virtual p s] -> [String]
-methodNames lifecycle virtuals = nub (made ++ map virtualName virtuals)
+methodNames lifecycle virtuals = nub (made ++ [virtualName method | method <- virtuals, isMethod (virtualBody method)])
   where
+    isMethod (OnUnload _) = False
+    isMethod _ = True
     made = case lifecycle of
       AtReady _ -> ["_ready"]
       _ -> []
@@ -224,6 +248,15 @@ runImplementations virtuals name (Instance object cell) super arguments result =
   where
     run (OnState body) = liftIO (readIORef cell) >>= mapM_ (\state -> body super state arguments result)
     run (OnObject body) = body super object arguments result
+    run (OnUnload _) = pure ()
+
+-- | Runs the functions of 'beforeUnload', if the state has been made.
+runUnload :: [Virtual p s] -> Instance p s -> GodotM ()
+runUnload virtuals (Instance _ cell) =
+  withRunInIO $ \inGodot -> do
+    made <- readIORef cell
+    forM_ made $ \state ->
+      sequence_ [guarded "beforeUnload" () (inGodot (action state)) | Virtual _ _ (OnUnload action) <- virtuals]
 
 -- | The instance of an object which has no parts yet.
 noParts :: Ptr () -> Parts
@@ -243,7 +276,8 @@ addPart name lifecycle virtuals object parts = do
           partReady = inGodot (makeAtReady lifecycle made),
           partRun = \method super arguments result -> inGodot $ do
             writeDefaults virtuals method result
-            runImplementations virtuals method made (liftIO super) arguments result
+            runImplementations virtuals method made (liftIO super) arguments result,
+          partUnload = inGodot (runUnload virtuals made)
         }
   pure
     parts
