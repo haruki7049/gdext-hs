@@ -127,6 +127,15 @@ A `Callable` made by Haskell which a script still holds across the reload is no
 longer valid: `is_valid` returns `false` and calling it fails. Make it again
 after the reload. This works on Linux and macOS on x86_64 and aarch64.
 
+## Several extensions
+
+The extensions written in Haskell which one Godot process loads share one GHC
+runtime. When a second one is loaded, gdext keeps their libraries loaded until
+Godot exits, as unloading one of them would crash or hang Godot. Reloading still
+runs, but with the old code: restart the editor after building one of them. All
+of them have to be built with the same GHC and the same build of gdext and of
+the other Haskell packages which they share.
+
 ## Notes
 
 - The memory layouts assume a 64-bit Godot with single-precision vectors.

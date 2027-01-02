@@ -80,6 +80,7 @@
               variable ? "",
               flags ? "",
               environment ? "",
+              extraSetup ? "",
               postCheck ? "",
               directory ? "example-${name}",
             }:
@@ -100,6 +101,7 @@
                 # Without the extension list, Godot crashes on the first import of a
                 # project whose extension registers a class (godotengine/godot#111645).
                 echo 'res://${gdextension}' >project/.godot/extension_list.cfg
+                ${extraSetup}
                 godot --headless --path project --import
                 ${setEnvironment} ${setVariable} godot --headless ${flags} --path project --quit-after 100000 2>&1 | tee log
                 grep -qF '[SMOKE] PASS' log
@@ -246,6 +248,20 @@
                 package = self'.packages.smoketest-early-init;
                 library = "libsmoketest-early-init-plugin.so";
                 gdextension = "early-init.gdextension";
+              };
+              # Two extensions written in Haskell, which share the runtime, in one
+              # project: that of smoketest-unicode-names, and another one.
+              smoke-two-extensions = smokeCheck {
+                name = "two-extensions";
+                directory = "smoketest-unicode-names";
+                package = self'.packages.smoketest-unicode-names;
+                library = "libsmoketest-unicode-names-plugin.so";
+                gdextension = "unicode-names.gdextension";
+                extraSetup = ''
+                  cp ${inputs.self}/packages/smoketest-early-init/godot/early-init.gdextension project/
+                  cp "$(find ${self'.packages.smoketest-early-init}/lib -name libsmoketest-early-init-plugin.so)" project/bin/linux/
+                  echo 'res://early-init.gdextension' >>project/.godot/extension_list.cfg
+                '';
               };
               # The editor is what reloads extensions, so the test is a plugin of it.
               smoke-reload = smokeCheck {
